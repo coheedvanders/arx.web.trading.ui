@@ -1,0 +1,42 @@
+if(hasVolumeSpike){
+                    var pastVolumeSpikes = movingCandles.filter(c => c.candleData && c.candleData.volumeSpike);
+                    if(pastVolumeSpikes.length > 0){
+                        var mod = pastVolumeSpikes.length % 2;
+                        if(mod == 1){
+                            basePriceZonePoint = candle.openTime
+                        }
+
+                        if(mod == 0 && basePriceZonePoint){
+                            const baseIndex = movingCandles.findIndex(c => c.openTime === basePriceZonePoint);
+                            const pointOfInterestPriceZoneCandles = movingCandles.slice(baseIndex, movingCandles.length);
+
+                            var _calculatedPriceZone = PriceZoneUtility.generatePrizeZone(pointOfInterestPriceZoneCandles,0);
+
+                            if(!activePriceZone){
+                                activePriceZone = _calculatedPriceZone
+                                basePriceZonePoint = null
+                                zoneOpenTime = candle.openTime
+                            }else{
+                                var isWithinPreviousZone = _calculatedPriceZone.upper < activePriceZone.upper && _calculatedPriceZone.lower > activePriceZone.lower;
+                                if(!isWithinPreviousZone){
+                                    activePriceZone = _calculatedPriceZone
+                                    basePriceZonePoint = null
+                                    zoneOpenTime = candle.openTime
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if(activePriceZone){
+                    var zoneInhabitantCount = movingCandles.filter(c => 
+                        c.openTime >= zoneOpenTime!
+                        && (c.close > activePriceZone!.lower && c.close < activePriceZone!.upper) 
+                        && (c.open > activePriceZone!.lower && c.open < activePriceZone!.upper)
+                    ).length
+                    candle.priceZone = activePriceZone;
+                    candle.candleData.zoneInhabitantCount = zoneInhabitantCount
+
+                    var zoneInteraction = PriceZoneUtility.analyzeZoneInteraction(movingCandles, activePriceZone, 50);
+                    candle.priceZoneInteraction = zoneInteraction;
+                }

@@ -1,0 +1,1048 @@
+<template>
+    <CardComponent class="mr-sm mb-sm symbol-ticker" :class="{ open: isOpen || isSimulationOpen }">
+        <div class="symbol-ticker-container">
+            <div class="text-center">
+              <h2>{{ symbol.toUpperCase() }}</h2>
+              <span>{{ currentPrice.toFixed(4) }}</span>
+              <div v-if="!isPriceSocketConnected || !isCandleSocketConnected" class="socket-loader">
+                Connecting...
+              </div>
+              <div v-else class="time-display">{{ timeRemainingDisplay }}</div>
+            </div>
+
+            <CandlePreviewComponent 
+              :candles="candlesWithLatest" 
+              :support="support" 
+              :resistance="resistance" />
+
+            <div class="row">
+              <div class="col-6">
+                <div>support</div>
+                <div>{{ support.upper.toFixed(7) }}</div>
+                <div>{{ support.lower.toFixed(7) }}</div>
+              </div>
+              <div class="col-6 pl-md">
+                <div>resistance</div>
+                <div>{{ resistance.upper.toFixed(7) }}</div>
+                <div>{{ resistance.lower.toFixed(7) }}</div>
+              </div>
+              <div class="col-6 pl-md" v-if="simulatedOpenPosition">
+                <div>pnl ({{ simulatedOpenPosition?.side }})</div>
+                <div>E: {{ estimatedPnl.toFixed(2) }} USDT</div>
+                <div>C: {{ estimatedCurrentPnlPercentage.toFixed(2) }}%</div>
+                <div>H: {{ estimatedPnlPercentage?.highest.toFixed(2) }}%</div>
+                <div>L: {{ estimatedPnlPercentage?.lowest.toFixed(2) }}%</div>
+              </div>
+            </div>
+        </div>
+
+        <CardFooterComponent>
+          <div class="text-center pt-md">
+            <!-- <ButtonComponent color="primary" rounded class="mr-sm" @click="openOrder(symbol, 'BUY')" :disabled="isOrderLoading">
+                  <span v-if="isOrderLoading" class="spinner"></span>
+                  <span v-else>BUY</span>
+              </ButtonComponent>
+              <ButtonComponent color="danger" rounded @click="openOrder(symbol, 'SELL')" :disabled="isOrderLoading">
+                  <span v-if="isOrderLoading" class="spinner"></span>
+                  <span v-else>SELL</span>
+              </ButtonComponent> -->
+              <ButtonComponent color="ghost" @click="showOhlcModal = true">
+                . . .
+              </ButtonComponent>
+          </div>
+      </CardFooterComponent>
+    </CardComponent>
+
+    <!-- OHLC Modal -->
+  <div v-if="showOhlcModal" class="modal-overlay" @click.self="closeOhlcModal">
+    <div class="modal-content">
+      <h3>{{ symbol.toUpperCase() }} - OHLC Data</h3>
+      <button @click="runBackTesting(symbol,'3m',600)">run back test</button>
+      <button @click="copyJsonResult">copy result</button>
+      <button @click="runAllBackTest">run all back test</button>
+      <button @click="tradeLogger.downloadBackTestLogs()">download back test data</button>
+      <button @click="backtestCandles = []; isBackTest = false;">clear back test</button>
+      <table v-if="backtestCandles.length == 0 && !isBackTest">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Open</th>
+            <th>High</th>
+            <th>Low</th>
+            <th>Close</th>
+            <th>Break S/R</th>
+            <th>support</th>
+            <th>resistance</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="c in reversedCandles" :key="c.openTime">
+            <td>{{ new Date(c.openTime).toLocaleTimeString() }}</td>
+            <td>{{ c.open }}</td>
+            <td>{{ c.high }}</td>
+            <td>{{ c.low }}</td>
+            <td>{{ c.close }}</td>
+            <td>
+              <span v-if="c.breakthrough_resistance">break resistance</span>
+              <span v-if="c.breakthrough_support">break support</span>
+            </td>
+            <td><span v-if="c.support">{{ c.support!.upper }} | {{ c.support!.lower }}</span></td>
+            <td><span v-if="c.resistance">{{ c.resistance!.upper }} || {{ c.resistance!.lower }}</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div v-if="isBackTest">
+        <div>Won: {{ backtestCandles.filter(b => b.status.includes('_WON')).length }}</div>
+        <div>Loss: {{ backtestCandles.filter(b => b.status.includes('_LOSS')).length }}</div>
+        <div class="divider"></div>
+        <div>Won: {{ backtestStats.wins }}</div>
+        <div>Loss: {{ backtestStats.loss }}</div>
+        <div>Open: {{ backtestStats.open }}</div>
+        <div>Tested Symbols: {{ backtestStats.simulated_symbols }}</div>
+        <div class="divider"></div>
+        <div>Total Entry Fees: {{ backtestStats.total_enty_fee.toFixed(2) }}</div>
+        <div>Total Closed PNL: {{ backtestStats.total_closed_pnl.toFixed(2) }}</div>
+        <div>Total Open PNL: {{ backtestStats.total_open_pnl.toFixed(2) }}</div>
+        <div class="divider"></div>
+        <div>Starting Balance: 400</div>
+        <div>Net Balance: {{ ((400 - backtestStats.total_enty_fee) + (backtestStats.total_open_pnl + backtestStats.total_closed_pnl)).toFixed(2) }}</div>
+        <div class="divider"></div>
+        <div>{{ backtestMessage }}</div>
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Open</th>
+              <th>High</th>
+              <th>Low</th>
+              <th>Close</th>
+              <th>Side</th>
+              <th>TP</th>
+              <th>SL</th>
+              <th>Status</th>
+              <th>Support</th>
+              <th>Resistance</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in reverseBackTestCandles" :key="c.openTime">
+              <td>{{ new Date(c.openTime).toLocaleString() }}</td>
+              <td>{{ c.open }}</td>
+              <td>{{ c.high }}</td>
+              <td>{{ c.low }}</td>
+              <td>{{ c.close }}</td>
+              <td>{{ c.side }}</td>
+              <td>{{ c.tpPrice }}</td>
+              <td>{{ c.slPrice }}</td>
+              <td>{{ c.status }}</td>
+              <td>
+                <div>{{ c.support?.upper }}</div>
+                <div>{{ c.support?.lower }}</div>
+              </td>
+              <td>
+                <div>{{ c.resistance?.upper }}</div>
+                <div>{{ c.resistance?.lower }}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted, onBeforeUnmount, watch, vModelRadio } from 'vue'
+import TrendAnalyzerComponent from './TrendAnalyzerComponent.vue'
+import CardComponent from '../shared/card/CardComponent.vue'
+import type { Candle, CandleEntry, Prediction, PriceZone, TradeLog, TrendAnalysis } from '@/core/interfaces'
+import { useTechnicalIndicatorStore } from '@/stores/technicalIndicatorStore'
+import CandlePreviewComponent from './CandlePreviewComponent.vue'
+import MarketMicroAnalyzerComponent from './MarketMicroAnalyzerComponent.vue'
+import { useNotificationStore } from '@/stores/notificationStore'
+import CardFooterComponent from '../shared/card/CardFooterComponent.vue'
+import ButtonComponent from '../shared/form/ButtonComponent.vue'
+import { PnlUtility } from '@/utility/PnlUtility'
+import { OrderMakerUtility } from '@/utility/OrderMakerUtility'
+import { tradeLogger } from '@/utility/traceSignalLoggerUtility'
+import { candleAnalyzer } from '@/utility/analyzerUtility'
+
+const technicalIndicatorStore = useTechnicalIndicatorStore();
+const notificationStore = useNotificationStore();
+
+
+const props = defineProps<{
+  symbol: string
+  isOpen: boolean
+  positionSize: string
+}>()
+
+const isOrderLoading = ref(false)
+
+const isSimulationOpen = ref(false);
+
+const candles = ref<Candle[]>([])
+const backtestCandles = ref<CandleEntry[]>([])
+
+const currentPrice = ref(0)
+const wsPrice = ref<WebSocket | null>(null)
+const wsCandle = ref<WebSocket | null>(null)
+//const latestCandle = ref<Candle | null>(null)
+
+const MAX_CANDLES = 100
+const INTERVAL = '15m'
+const SR_LENGTH = 50; //1m: 150, 3m: 50 15m 10
+
+const margin = ref(2);
+const targetTpRoi = ref(3);
+const targetSlRoi = ref(3);
+
+const isPriceSocketConnected = ref(false)
+const isCandleSocketConnected = ref(false)
+
+const support = ref<PriceZone>({ lower: 0, upper: 0 })
+const resistance = ref<PriceZone>({ lower: 0, upper: 0 })
+
+const isBuy = ref(false)
+const isSell = ref(false)
+
+const estimatedCurrentPnlPercentage = ref(0);
+const estimatedPnlPercentage = ref<{ highest: number, lowest: number}>();
+const estimatedPnl = ref(0);
+
+const timeRemainingInCandle = ref(60)
+const timeUpdateInterval = ref<number | null>(null)
+const microAnalyzerReady = ref(false)
+
+const backtestStats = ref<{ 
+  wins: number; 
+  loss: number; 
+  open:number; 
+  simulated_symbols:number;
+  total_enty_fee: number;
+  total_closed_pnl: number;
+  total_open_pnl: number;
+}>({ wins: 0, loss: 0, open: 0, simulated_symbols: 0, total_enty_fee: 0, total_closed_pnl: 0, total_open_pnl: 0 });
+
+const backtestMessage = ref("");
+const isBackTest = ref(false)
+
+const maxLeverage = ref(0);
+
+const showOhlcModal = ref(false)
+
+const reversedCandles = computed(() => [...candles.value].reverse())
+const reverseBackTestCandles = computed(() => [...backtestCandles.value].reverse())
+
+const candlesWithLatest = computed(() => {
+  return candles.value.slice(-30)
+})
+
+const timeRemainingDisplay = computed(() => {
+  const mins = Math.floor(timeRemainingInCandle.value / 60)
+  const secs = timeRemainingInCandle.value % 60
+  return `${mins}:${secs.toString().padStart(2, '0')}`
+})
+
+const simulatedOpenPosition = ref<TradeLog | null>();
+
+async function getRecentKlines(symbol: string, interval: string, limit: number): Promise<Candle[]> {
+  try {
+    const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol.toUpperCase()}&interval=${interval}&limit=${limit}`
+    const res = await fetch(url)
+    const data = await res.json()
+
+    if (!Array.isArray(data) || !data.length) {
+      throw new Error('No kline data received')
+    }
+
+    return data.map((k: any) => ({
+      openTime: k[0],
+      open: +k[1],
+      high: +k[2],
+      low: +k[3],
+      close: +k[4],
+      volume: +k[7],
+      closeTime: k[6],
+      closed: true,
+      breakthrough_resistance: false,
+      breakthrough_support: false,
+      support: null,
+      resistance: null
+    }))
+  } catch (error) {
+    console.error('Error fetching klines:', error)
+    return []
+  }
+}
+
+function updateTimeRemaining() {
+  if (!candles.value[candles.value.length - 1]) return
+
+  const now = Date.now()
+  const timeLeft = (candles.value[candles.value.length - 1].closeTime - now) / 1000
+  timeRemainingInCandle.value = Math.max(Math.round(timeLeft), 0)
+}
+
+function closeOhlcModal() {
+  showOhlcModal.value = false
+}
+
+async function calculateTpSl(symbol: string,side:string,currentPrice: string) {
+  const response = await fetch(import.meta.env.VITE_ORDER_MAKER_API + `/calculate-tp-sl`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      symbol: symbol,
+      side: side,
+      cost: margin.value.toString(),
+      tp_roi: targetTpRoi.value.toString(),
+      sl_roi: targetSlRoi.value.toString(),
+      tp: '0',
+      sl: '0',
+      current_price: currentPrice
+    })
+  })
+
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return await response.json()
+}
+
+async function getSmartSl(slPrice: number, side: string): Promise<number> {
+  if (side === 'BUY') {
+    var buySl = support.value.lower;
+    
+    if (buySl < slPrice) return slPrice
+    return buySl
+    
+  } else if (side === 'SELL') {
+    var sellSl = resistance.value.upper;
+
+    if (sellSl > slPrice) return slPrice
+    return sellSl
+  }
+
+  return slPrice
+}
+
+async function openOrder(symbol: string, side: string) {
+  const url = import.meta.env.VITE_ORDER_MAKER_API + '/open-order'
+
+  isOrderLoading.value = true
+  try {
+
+    var currentCandleData = candleAnalyzer.analyzeCandlestick(candles.value,candles.value.length - 1, true, 5)
+    var zoneAnalysis = candleAnalyzer.analyzeZoneInteraction(
+      side,
+      currentPrice.value,
+      candles.value,
+      support.value,
+      resistance.value,
+      20,  // check last 20 candles for interactions
+      10,  // check last 10 for trend
+      5,    // check last 5 for momentum
+      50
+    );
+    var volumeAnalysis = candleAnalyzer.computeVolumeAnalysis(candles.value,currentPrice.value,20);
+
+    //if (isTradeValid) {
+    
+    // const smartSl = await getSmartSl(tpSl.sl_price, side)
+
+    // const payload = {
+    //   symbol,
+    //   side,
+    //   cost: margin.value.toString(),
+    //   tp_roi: targetTpRoi.value.toString(),
+    //   sl_roi: '1',
+    //   tp: '0',
+    //   sl: smartSl.toString()
+    // }
+
+    // const res = await fetch(url, {
+    //   method: 'POST',
+    //   headers: { 'Content-Type': 'application/json' },
+    //   body: JSON.stringify(payload)
+    // })
+
+    // const result = await res.json()
+
+    if(side == "BUY" 
+      && zoneAnalysis.currentCandleReversal 
+      && zoneAnalysis.momentum > 65){
+
+        const tpSl = await calculateTpSl(symbol,side,'');
+
+        // tradeLogger.logSignal(
+        //   props.symbol,
+        //   side,
+        //   { lower: support.value.lower, upper: support.value.upper },
+        //   { lower: resistance.value.lower, upper: resistance.value.upper },
+        //   currentPrice.value,
+        //   { tp: parseFloat(tpSl.tp_price), sl: parseFloat(tpSl.sl_price) },
+        //   currentCandleData,
+        //   zoneAnalysis,
+        //   margin.value,
+        //   maxLeverage.value,
+        //   calculateTakerFee(margin.value,maxLeverage.value),
+        //   volumeAnalysis,
+        //   candles.value[candles.value.length - 1].openTime
+        // );
+
+        notificationStore.showNotification('success', 'top-right', side, 'order has been created');
+        sendNotification(props.symbol,side);
+
+    }else if(side == "SELL" 
+      && (zoneAnalysis.overallBias == "neutral" || zoneAnalysis.overallBias == 'short')
+      && zoneAnalysis.proximityConfidence > 1
+      && zoneAnalysis.signalConfidence > 0.15
+      && zoneAnalysis.momentum > 75
+      && zoneAnalysis.breakoutProbability > 0.9){
+
+        const tpSl = await calculateTpSl(symbol,side,'');
+
+        // tradeLogger.logSignal(
+        //   props.symbol,
+        //   side,
+        //   { lower: support.value.lower, upper: support.value.upper },
+        //   { lower: resistance.value.lower, upper: resistance.value.upper },
+        //   currentPrice.value,
+        //   { tp: parseFloat(tpSl.tp_price), sl: parseFloat(tpSl.sl_price) },
+        //   currentCandleData,
+        //   zoneAnalysis,
+        //   margin.value,
+        //   maxLeverage.value,
+        //   calculateTakerFee(margin.value,maxLeverage.value),
+        //   volumeAnalysis,
+        //   candles.value[candles.value.length - 1].openTime
+        // );
+
+        notificationStore.showNotification('success', 'top-right', side, 'order has been created');
+        sendNotification(props.symbol,side);
+    }
+    //}
+  } catch (err) {
+    console.error('Order error:', err)
+    notificationStore.showNotification('danger', 'top-right', 'error', 'Failed to create order')
+  } finally {
+    isOrderLoading.value = false
+  }
+}
+
+//======================
+//SOCKETS
+//======================
+
+function calculateTakerFee(margin: number, leverage: number) {
+  const takerFeeRate = 0.0005; // 0.05%
+  const positionNotional = margin * leverage;
+  return positionNotional * takerFeeRate;
+}
+
+function calculateEstimatedPnl(pnlPercentage: number, leverage: number) {
+  if (!isFinite(pnlPercentage) || margin.value <= 0 || maxLeverage.value <= 0) return 0;
+
+  const takerFeeRate = 0.0005; // 0.05%
+  const grossPnlUsdt = (pnlPercentage / 100) * margin.value;
+  const exitFeeUsdt = margin.value * leverage * takerFeeRate;
+
+  return grossPnlUsdt - exitFeeUsdt;
+}
+
+async function connectPriceSocket() {
+  try {
+    wsPrice.value = new WebSocket(
+      `wss://fstream.binance.com/ws/${props.symbol.toLowerCase()}@trade`
+    )
+
+    wsPrice.value.onopen = () => { isPriceSocketConnected.value = true }
+    wsPrice.value.onclose = () => { isPriceSocketConnected.value = false }
+    wsPrice.value.onerror = () => { isPriceSocketConnected.value = false }
+
+    wsPrice.value.onmessage = async (e) => {
+      const msg = JSON.parse(e.data)
+
+      if(parseFloat(msg.p) == 0) return;
+
+      currentPrice.value = parseFloat(msg.p)
+
+      candles.value[candles.value.length - 1].close = currentPrice.value
+
+      //========simulation====================
+      var openPosition = simulatedOpenPosition.value!;
+      if(simulatedOpenPosition.value){
+        isSimulationOpen.value = true;
+        var _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition.currentPrice,currentPrice.value, openPosition.side.toUpperCase(), maxLeverage.value);
+        estimatedCurrentPnlPercentage.value = _estimatedPnlPercentage;
+        estimatedPnl.value = calculateEstimatedPnl(_estimatedPnlPercentage, maxLeverage.value);
+
+        await tradeLogger.schedulePnlUpdate(openPosition.id!, estimatedPnl.value)
+
+        if(!(_estimatedPnlPercentage < -200 || _estimatedPnlPercentage > 200)){
+          if(_estimatedPnlPercentage > openPosition.pnlPercentage.highest){
+            openPosition.pnlPercentage.highest = _estimatedPnlPercentage;
+            await tradeLogger.scheduleHighestUpdate(openPosition.id!,_estimatedPnlPercentage);
+          }
+
+          if(_estimatedPnlPercentage < openPosition.pnlPercentage.lowest){
+            openPosition.pnlPercentage.lowest = _estimatedPnlPercentage
+            await tradeLogger.scheduleLowestUpdate(openPosition.id!,_estimatedPnlPercentage);
+          }
+
+          estimatedPnlPercentage.value = { highest: openPosition.pnlPercentage.highest, lowest: openPosition.pnlPercentage.lowest };
+        }
+
+        var latestCandle = candles.value[candles.value.length - 1];
+        if(latestCandle.openTime != openPosition.candleOpenTime){
+          if(openPosition.side == "BUY"){
+            if(latestCandle!.high > openPosition.tpsl.tp){
+              tradeLogger.closePosition(openPosition.id!,currentPrice.value,"WON")
+              simulatedOpenPosition.value = null;
+              isSimulationOpen.value = false;
+            }else if(latestCandle!.low < openPosition.tpsl.sl){
+              tradeLogger.closePosition(openPosition.id!,currentPrice.value,"LOSS")
+              simulatedOpenPosition.value = null;
+              isSimulationOpen.value = false;
+            }
+          }else if(openPosition.side == "SELL"){
+            if(latestCandle!.low < openPosition.tpsl.tp){
+              tradeLogger.closePosition(openPosition.id!,currentPrice.value,"WON")
+              simulatedOpenPosition.value = null;
+              isSimulationOpen.value = false;
+            }else if(latestCandle!.high > openPosition.tpsl.sl){
+              tradeLogger.closePosition(openPosition.id!,currentPrice.value,"LOSS")
+              simulatedOpenPosition.value = null;
+              isSimulationOpen.value = false;
+            }
+          }
+        }
+      }else{
+        isSimulationOpen.value = false;
+      }
+      //============end simulation================
+    }
+
+    wsPrice.value.onerror = () => {
+      console.error('Price socket error')
+    }
+  } catch (error) {
+    console.error('Price socket error:', error)
+  }
+}
+
+async function connectCandleSocket() {
+  try {
+    wsCandle.value = new WebSocket(
+      `wss://fstream.binance.com/ws/${props.symbol.toLowerCase()}@kline_${INTERVAL}`
+    );
+
+    wsCandle.value.onopen = () => { isCandleSocketConnected.value = true };
+    wsCandle.value.onclose = () => { isCandleSocketConnected.value = false };
+    wsCandle.value.onerror = () => { isCandleSocketConnected.value = false };
+
+    wsCandle.value.onmessage = async (e) => {
+      const msg = JSON.parse(e.data);
+      const k = msg.k;
+
+      const lastIndex = candles.value.length - 1;
+      const lastCandle = candles.value[lastIndex];
+
+      // New candle spawn
+      if (!lastCandle || lastCandle.openTime !== k.t) {
+        if (lastCandle) lastCandle.closed = true; // mark previous candle closed
+        const newCandle: Candle = {
+          openTime: k.t,
+          open: +k.o,
+          high: +k.h,
+          low: +k.l,
+          close: +k.c,
+          volume: +k.v,
+          closeTime: k.T,
+          closed: k.x,
+          support: null,
+          resistance: null,
+          breakthrough_resistance: false,
+          breakthrough_support: false
+        };
+
+        checkCandleBreakthrough();
+
+        // Decision logic
+        if (!props.isOpen) {
+          const current = candles.value[candles.value.length - 1];
+
+          isSell.value =
+            current.close < current.open &&
+            current.high < resistance.value.upper &&
+            current.high > resistance.value.lower &&
+            current.close < resistance.value.lower;
+
+          isBuy.value =
+            current.close > current.open &&
+            current.low > support.value.lower &&
+            current.low < support.value.upper &&
+            current.close > support.value.upper;
+
+          if (!simulatedOpenPosition.value) {
+            if (isBuy.value) {
+              openOrder(props.symbol, "BUY");
+
+            } else if (isSell.value) {
+              openOrder(props.symbol, "SELL");
+            }
+          }
+        }
+
+        candles.value.push(newCandle);
+        if (candles.value.length > MAX_CANDLES) {
+          candles.value = candles.value.slice(-MAX_CANDLES);
+        }
+
+        calculateSupportAndResistance();
+        initializePastCandlesSupportResistance(candles.value,200,SR_LENGTH);
+      } else {
+        // Update current forming candle
+        lastCandle.high = Math.max(lastCandle.high, +k.h);
+        lastCandle.low = Math.min(lastCandle.low, +k.l);
+        lastCandle.close = +k.c;
+        lastCandle.volume = +k.v;
+        lastCandle.closed = k.x;
+      }
+    };
+
+    wsCandle.value.onerror = () => {
+      console.error("Candle socket error");
+    };
+  } catch (error) {
+    console.error("Candle socket error:", error);
+  }
+}
+
+function checkCandleBreakthrough(){
+  var lastCandle = candles.value[candles.value.length - 1];
+
+  if(lastCandle.resistance && lastCandle.close > lastCandle.resistance.upper){
+    lastCandle.breakthrough_resistance = true;
+  }
+
+  if(lastCandle.support && lastCandle.close < lastCandle.support.lower){
+    lastCandle.breakthrough_support = true;
+  }
+}
+
+function calculateSupportAndResistance(){
+  const { support: s, resistance: r } = technicalIndicatorStore.computeSupportResistance(candles.value, SR_LENGTH)
+  support.value = s
+  resistance.value = r
+
+  var lastCandle = candles.value[candles.value.length - 1];
+  lastCandle.support = s;
+  lastCandle.resistance = r;
+}
+
+function initializePastCandlesSupportResistance(_candles: Candle[], initSRLength: number, srPeriod:number) {
+  for (let i = 1; i <= initSRLength; i++) {
+    var candleIndex = (_candles.length - 1) - i;
+    var history = _candles.slice(0,candleIndex + 1);
+    const { support, resistance } = technicalIndicatorStore.computeSupportResistance(history, srPeriod);
+
+    _candles[candleIndex].support = Object.freeze({ lower: support.lower, upper: support.upper });
+    _candles[candleIndex].resistance = Object.freeze({ lower: resistance.lower, upper: resistance.upper });
+
+    const close = _candles[candleIndex].close ?? 0;
+
+    _candles[candleIndex].breakthrough_resistance = close > resistance.upper;
+    _candles[candleIndex].breakthrough_support = close < support.lower;
+  }
+}
+
+
+
+function sendNotification(symbol: string, side: string) {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const isBuy = side.toUpperCase() === 'BUY';
+    const color = isBuy ? '%234CAF50' : '%23F44336'; // Green for BUY, Red for SELL
+    const bgColor = isBuy ? '4CAF50' : 'F44336';
+    
+    new Notification(`${symbol} - ${side.toUpperCase()} Signal`, {
+      icon: `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="50" fill="%23${bgColor}"/></svg>`,
+      tag: symbol, // Replaces previous notification for same symbol
+      requireInteraction: false
+    })
+  }
+}
+
+onMounted(async () => {
+  const klines = await getRecentKlines(props.symbol, INTERVAL, MAX_CANDLES)
+  candles.value = klines
+  currentPrice.value = klines[klines.length - 1]?.close || 0
+
+  maxLeverage.value = await OrderMakerUtility.getMaxLeverage(props.symbol);
+
+  connectPriceSocket()
+  connectCandleSocket()
+
+  // Wait 5 seconds, then enable micro analyzer
+  setTimeout(() => {
+    microAnalyzerReady.value = true
+  }, 5000)
+
+  setInterval(async () => {
+    simulatedOpenPosition.value = await tradeLogger.getOpenPosition(props.symbol);
+    if(simulatedOpenPosition.value){
+      isSimulationOpen.value = true;
+    }else{
+      isSimulationOpen.value = false;
+    }
+  }, 500);
+
+  // Update time display every second
+  timeUpdateInterval.value = setInterval(updateTimeRemaining, 1000) as any
+
+  calculateSupportAndResistance();
+  initializePastCandlesSupportResistance(candles.value,200,SR_LENGTH);
+})
+
+onBeforeUnmount(() => {
+  wsPrice.value?.close()
+  wsCandle.value?.close()
+  if (timeUpdateInterval.value) clearInterval(timeUpdateInterval.value)
+})
+
+//==============================================
+//=============BACK TESTING=====================
+//==============================================
+function copyJsonResult(){
+  var closedBackTestingPositions = backtestCandles.value.filter(b => b.status == "WON" || b.status == "LOSS");
+  const json = JSON.stringify(closedBackTestingPositions, null, 2);
+  navigator.clipboard.writeText(json)
+    .then(() => console.log("Backtest results copied to clipboard"))
+    .catch(err => console.error("Clipboard copy failed:", err));
+}
+
+async function runAllBackTest(){
+  isBackTest.value = true
+  backtestMessage.value = "fetching futures symbols"
+  var futuresSymbols = await OrderMakerUtility.getFuturesSymbols();
+  for (let i = 0; i <= futuresSymbols.length - 1; i++) {
+    var symbol = futuresSymbols[i]
+
+    backtestMessage.value = `Processing: ${i + 1} / ${futuresSymbols.length} [${symbol}]`
+    var _maxLeverage = await OrderMakerUtility.getMaxLeverage(symbol);
+
+    if(_maxLeverage >= 50){
+
+      await runBackTesting(symbol,INTERVAL,600);
+
+      backtestStats.value.wins = backtestStats.value.wins + backtestCandles.value.filter(b => b.status == "WON").length;
+      backtestStats.value.loss = backtestStats.value.loss + backtestCandles.value.filter(b => b.status == "LOSS").length;
+      backtestStats.value.open = backtestStats.value.open + backtestCandles.value.filter(b => b.side && b.tpPrice && b.slPrice && b.status == "OPEN").length;
+      
+      backtestStats.value.simulated_symbols++;
+
+      var closedPositions = backtestCandles.value.filter(b => b.status == "WON" || b.status == "LOSS");
+      var openPositions = backtestCandles.value.filter(b => b.status == "OPEN");
+
+      backtestStats.value.total_closed_pnl = backtestStats.value.total_closed_pnl + closedPositions.reduce((sum, b) => sum + b.pnl, 0);
+      backtestStats.value.total_open_pnl = backtestStats.value.total_open_pnl + openPositions.reduce((sum, b) => sum + b.pnl, 0);
+      backtestStats.value.total_enty_fee = backtestStats.value.total_enty_fee + backtestCandles.value.reduce((sum, b) => sum + b.entryFee, 0);
+
+      for (let p = 0; p <= closedPositions.length - 1; p++) {
+        tradeLogger.logBackTestResult(closedPositions[p]);
+      }
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+}
+
+async function runBackTesting(symbol:string,interval:string,period:number){
+  const raw = await getRecentKlines(symbol, interval, period);
+  if(raw.length < period) {
+    backtestCandles.value = [];
+    return;
+  }
+
+  initializePastCandlesSupportResistance(raw,450,50);
+
+  var _maxLeverage = await OrderMakerUtility.getMaxLeverage(symbol);
+
+  isBackTest.value = true;
+  backtestCandles.value = [];
+  // backtestCandles.value = raw.map(c => ({
+  //   ...c,
+  //   symbol: symbol,
+  //   status: '',
+  //   side: '',
+  //   sourcePositionOpenTime: '',
+  //   tpPrice: 0,
+  //   slPrice: 0,
+  //   zoneAnalysis: null,
+  //   volumeAnalysis: null,
+  //   duration: 0,
+  //   pnl: 0,
+  //   margin: 0,
+  //   leverage: 0,
+  //   exitFee: 0,
+  //   entryFee: 0,
+  //   overboughSoldAnalysis: null
+  // }));
+
+  let openPosition: CandleEntry | null = null;
+  for (let i = 1; i <= backtestCandles.value.length - 1; i++) {
+    var candle = backtestCandles.value[i];
+    var prevCandle = backtestCandles.value[i - 1];
+
+    if(candle.support && candle.resistance){
+
+      if(prevCandle.status == "OPEN"){
+
+        var _estimatedPnlPercentage = 0
+        var _estimatedPnl = 0
+
+        if(openPosition && openPosition.side == "LONG"){
+          if(candle.low < openPosition.slPrice){
+            candle.status = "LONG_LOSS"
+            openPosition.status = "LOSS"
+            _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition!.close,openPosition.slPrice, "BUY", _maxLeverage);
+            _estimatedPnl = calculateEstimatedPnl(_estimatedPnlPercentage, _maxLeverage);
+            
+            openPosition.pnl = _estimatedPnl;
+
+
+            openPosition = null
+          }else if(candle.high > openPosition.tpPrice){
+            candle.status = "LONG_WON"
+            openPosition.status = "WON"
+            _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition!.close,openPosition.tpPrice, "BUY", _maxLeverage);
+            _estimatedPnl = calculateEstimatedPnl(_estimatedPnlPercentage, _maxLeverage);
+            
+            openPosition.pnl = _estimatedPnl;
+
+            openPosition = null
+          }else{
+            candle.status = "OPEN"
+
+            _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition!.close,candle.close, "BUY", _maxLeverage);
+            _estimatedPnl = calculateEstimatedPnl(_estimatedPnlPercentage, _maxLeverage);
+            
+            openPosition.pnl = _estimatedPnl;
+          }
+
+        }else if(openPosition && openPosition.side == "SHORT"){
+          if(candle.high > openPosition.slPrice){
+            candle.status = "SHORT_LOSS"
+            openPosition.status = "LOSS"
+            _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition!.close,openPosition.slPrice, "SELL", _maxLeverage);
+            _estimatedPnl = calculateEstimatedPnl(_estimatedPnlPercentage, _maxLeverage);
+            
+            openPosition.pnl = _estimatedPnl;
+
+            openPosition = null
+          }else if (candle.low < openPosition.tpPrice){
+            candle.status = "SHORT_WON"
+            openPosition.status = "WON"
+            _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition!.close,openPosition.tpPrice, "SELL", _maxLeverage);
+            _estimatedPnl = calculateEstimatedPnl(_estimatedPnlPercentage, _maxLeverage);
+            
+            openPosition.pnl = _estimatedPnl;
+
+            openPosition = null
+          }else{
+            candle.status = "OPEN"
+
+            _estimatedPnlPercentage = PnlUtility.calculatePNLPercent(openPosition!.close,candle.close, "SELL", _maxLeverage);
+            _estimatedPnl = calculateEstimatedPnl(_estimatedPnlPercentage, _maxLeverage);
+            
+            openPosition.pnl = _estimatedPnl;
+          }
+        }
+      }else{
+        isSell.value =
+          candle.close < candle.open &&
+          candle.high < candle.resistance.upper &&
+          candle.high > candle.resistance.lower &&
+          candle.close < candle.resistance.lower;
+
+        isBuy.value =
+          candle.close > candle.open &&
+          candle.low > candle.support.lower &&
+          candle.low < candle.support.upper &&
+          candle.close > candle.support.upper;  
+
+        if (!openPosition) {
+          if (isBuy.value) {
+            
+
+            var xzoneAnalysis = candleAnalyzer.analyzeZoneInteraction(
+              "BUY",
+              candle.close,
+              backtestCandles.value.slice(0,i + 1),
+              candle.support,
+              candle.resistance,
+              20,  // check last 20 candles for interactions
+              10,  // check last 10 for trend
+              5,    // check last 5 for momentum
+              50
+            );
+            var xvolumeAnalysis = candleAnalyzer.computeVolumeAnalysis(backtestCandles.value.slice(0, i + 1),candle.close,20);
+
+            if(xvolumeAnalysis.vwapDeviationPercent > 0.015
+               && xzoneAnalysis.zoneStrength >= 0.8 
+               && xzoneAnalysis.momentum >= 88){
+              candle.side = 'LONG'
+              candle.status = 'OPEN'
+              openPosition = candle;
+
+              var tpSl = await calculateTpSl(symbol,"BUY",candle.close.toString());
+              candle.tpPrice = tpSl.tp_price
+              candle.slPrice = tpSl.sl_price
+              candle.entryFee = calculateTakerFee(margin.value,_maxLeverage)
+
+              candle.zoneAnalysis = xzoneAnalysis;
+              candle.volumeAnalysis = xvolumeAnalysis;
+            }
+          } else if (isSell.value) {
+
+            var zoneAnalysis = candleAnalyzer.analyzeZoneInteraction(
+              "SELL",
+              candle.close,
+              backtestCandles.value.slice(0,i + 1),
+              candle.support,
+              candle.resistance,
+              20,  // check last 20 candles for interactions
+              10,  // check last 10 for trend
+              5,    // check last 5 for momentum
+              50
+            );
+            var volumeAnalysis = candleAnalyzer.computeVolumeAnalysis(backtestCandles.value.slice(0, i + 1),candle.close,20);
+
+            if(volumeAnalysis.vwapDeviationPercent < -0.015
+              && zoneAnalysis.zoneStrength >= 0.8
+              && zoneAnalysis.momentum >= 88
+            ){
+                candle.side = 'SHORT'
+                candle.status = 'OPEN'
+                openPosition = candle;
+
+                var tpSl = await calculateTpSl(symbol,"SELL",candle.close.toString());
+                candle.tpPrice = tpSl.tp_price
+                candle.slPrice = tpSl.sl_price
+                candle.entryFee = calculateTakerFee(margin.value,_maxLeverage)
+
+                candle.zoneAnalysis = zoneAnalysis;
+                candle.volumeAnalysis = volumeAnalysis;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+//==============================================
+//=============END BACK TESTING=================
+//==============================================
+</script>
+
+<style scoped>
+.symbol-ticker.open {
+  background-color: rgb(255, 237, 202);
+}
+
+.symbol-ticker-container {
+  border-radius: 8px;
+  padding: 20px;
+}
+
+.time-display {
+  font-size: 12px;
+  color: #999;
+  margin-top: 5px;
+}
+
+.decision-box {
+  background: #2a2a2a;
+  padding: 20px;
+  border-radius: 6px;
+  border-left: 4px solid #666;
+  color: #fff;
+  margin-top: 20px;
+}
+
+.decision-box.bullish {
+  border-left-color: #10b981;
+  background: rgba(16, 185, 129, 0.15);
+}
+
+.decision-box.bearish {
+  border-left-color: #ef4444;
+  background: rgba(239, 68, 68, 0.15);
+}
+
+.decision-box.neutral {
+  border-left-color: #f59e0b;
+}
+
+.decision-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.metric {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+}
+
+.metric .label {
+  color: #aaa;
+  font-weight: bold;
+}
+
+.metric .value {
+  font-weight: bold;
+  color: #fff;
+}
+
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 1000;
+}
+
+.modal-content {
+  background: #1e1e1e;
+  padding: 20px;
+  border-radius: 8px;
+  width: 95vw;
+  max-height: 80%;
+  overflow-y: auto;
+  color: #fff;
+}
+
+.modal-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+}
+
+.modal-content th, .modal-content td {
+  padding: 6px 10px;
+  border: 1px solid #555;
+  text-align: center;
+}
+
+.modal-content th {
+  background: #333;
+}
+</style>

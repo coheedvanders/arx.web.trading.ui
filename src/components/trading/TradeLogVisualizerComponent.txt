@@ -1,0 +1,163 @@
+<template>
+  <div>
+    <button class="log-button" @click="showClicked()">View Trade Logs</button>
+
+    <div v-if="showModal" class="modal-overlay" @click.self="showModal = false">
+      <div class="modal">
+        <div class="modal-header">
+          <h2>Trade Logs</h2>
+          <button class="close-btn" @click="showModal = false">&times;</button>
+        </div>
+
+        <div v-if="loading" class="loading">Loading logs...</div>
+
+        <div v-else class="table-wrapper">
+          <table class="trade-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>TP</th>
+                <th>SL</th>
+                <th>Result</th>
+                <th>Opening Position Fee</th>
+                <th>PNL (less exit fee)</th>
+                <th>PNL % (H/L)</th>
+                <th>Duration</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+                <template v-for="log in logs" :key="log.id">
+                    <tr
+                    :class="{
+                        won: log.result?.toLowerCase() === 'won',
+                        loss: log.result?.toLowerCase() === 'loss'
+                    }"
+                    >
+                    <td>{{ log.localTime }}</td>
+                    <td>{{ log.symbol }}</td>
+                    <td>{{ log.side.toUpperCase() }}</td>
+                    <td>{{ log.tpsl.tp }}</td>
+                    <td>{{ log.tpsl.sl }}</td>
+                    <td>{{ log.result || '-' }}</td>
+                    <td>{{ formatNumber(log.takerFee) }}</td>
+                    <td>{{ formatNumber(log.pnl) }}</td>
+                    <td>{{ log.pnlPercentage.highest.toFixed(2) }} / {{ log.pnlPercentage.lowest.toFixed(2) }}</td>
+                    <td>{{ formatDuration(log.duration) }}</td>
+                    <td>
+                        <button @click="toggleDetails(log.id!)">View</button>
+                    </td>
+                    </tr>
+
+                    <!-- Details row must be inside the v-for template -->
+                    <tr v-if="expandedLogId === log.id" class="details-row">
+                    <td colspan="11">
+                        <div class="details-grid">
+                        <div><strong>Margin:</strong> {{ log.margin }}</div>
+                        <div><strong>Leverage:</strong> {{ log.leverage }}</div>
+                        <div><strong>Current Price:</strong> {{ log.currentPrice }}</div>
+                        <div><strong>Exit Price:</strong> {{ log.exitPrice ?? '-' }}</div>
+                        <div><strong>Zone Analysis:</strong></div>
+                        <div class="zone-grid">
+                            <div><strong>Type:</strong> {{ log.zoneAnalysis.zoneType }}</div>
+                            <div><strong>Strength:</strong> {{ log.zoneAnalysis.zoneStrength }}</div>
+                            <div><strong>Proximity Score:</strong> {{ log.zoneAnalysis.proximityScore }}</div>
+                            <div><strong>Breakout Probability:</strong> {{ log.zoneAnalysis.breakoutProbability }}</div>
+                            <div><strong>Overall Bias:</strong> {{ log.zoneAnalysis.overallBias }}</div>
+                        </div>
+                        <div><strong>Candle Data:</strong></div>
+                        <div class="candle-grid">
+                            <div><strong>O:</strong> {{ log.currentCandleData.o }}</div>
+                            <div><strong>H:</strong> {{ log.currentCandleData.h }}</div>
+                            <div><strong>L:</strong> {{ log.currentCandleData.l }}</div>
+                            <div><strong>C:</strong> {{ log.currentCandleData.c }}</div>
+                            <div><strong>Volume:</strong> {{ log.currentCandleData.volume }}</div>
+                            <div><strong>Side:</strong> {{ log.currentCandleData.side }}</div>
+                        </div>
+                        </div>
+                    </td>
+                    </tr>
+                </template>
+                </tbody>
+
+            <tfoot>
+              <tr>
+                <td colspan="6" style="text-align: right; font-weight: 600;">Total:</td>
+                <td>{{ formatNumber(totalOpeningFee) }}</td>
+                <td>{{ formatNumber(totalPnl) }}</td>
+                <td colspan="3"></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { tradeLogger, type TradeLog } from "@/utility/traceSignalLoggerUtility";
+import { ref, onMounted, computed } from "vue";
+
+const logs = ref<TradeLog[]>([]);
+const loading = ref(true);
+const showModal = ref(false);
+const expandedLogId = ref<number | null>(null);
+
+const totalOpeningFee = computed(() =>
+  logs.value.reduce((sum, log) => sum + (log.takerFee ?? 0), 0)
+);
+
+const totalPnl = computed(() =>
+  logs.value.reduce((sum, log) => sum + (log.pnl ?? 0), 0)
+);
+
+function formatDuration(ms: number | null): string {
+  if (!ms) return "--:--";
+  const totalSeconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, "0");
+  const seconds = (totalSeconds % 60).toString().padStart(2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+function formatNumber(value: number | null): string {
+  if (value === null || value === undefined) return "-";
+  return value.toFixed(4);
+}
+
+function showClicked() {
+  showModal.value = true;
+  fetchLogs();
+}
+
+async function fetchLogs() {
+  loading.value = true;
+  logs.value = await tradeLogger.getAllLogs();
+  loading.value = false;
+}
+
+function toggleDetails(id: number) {
+  expandedLogId.value = expandedLogId.value === id ? null : id;
+}
+
+onMounted(fetchLogs);
+</script>
+
+<style scoped>
+.details-row td {
+  background: #f9f9f9;
+}
+.details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+  padding: 8px 0;
+}
+.zone-grid, .candle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+</style>

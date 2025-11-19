@@ -1,0 +1,75 @@
+var bouncedFromResistance =
+    candle.close < candle.open &&
+    candle.high < candle.resistance.upper &&
+    candle.high > candle.resistance.lower &&
+    candle.close < candle.resistance.lower;
+
+var bouncedFromSupport =
+    candle.close > candle.open &&
+    candle.low > candle.support.lower &&
+    candle.low < candle.support.upper &&
+    candle.close > candle.support.upper;  
+
+var isZoneTriggered = (bouncedFromSupport || bouncedFromResistance)
+
+const zoneInteractionStatus = this.getZoneInteractionStatus(
+        candle,
+        candle.support,
+        candle.resistance
+    );
+
+candle.status = zoneInteractionStatus;
+
+
+if (!openPosition && isZoneTriggered) {
+
+    var isBelowMa50 = candle.open < ma50 && candle.close < ma50;
+    var isAboveMa50 = candle.open > ma50 && candle.close > ma50;
+
+    const pastVolumeAnalysis = candleAnalyzer.analyzePastVolumes(candles, i, 6);
+
+    candle.pastVolumeAnalysis = pastVolumeAnalysis;
+
+    var isVolumeGood = pastVolumeAnalysis.pastAvgVolume >= 250000
+
+    const pastCandleAvgChange = candleData.previousCandleData!
+                                    .map(c => Math.abs(c.change_percentage_v))
+                                    .reduce((sum, val) => sum + val, 0) / candleData.previousCandleData!.length
+
+    const changeIsGood = candleData.change_percentage_v >= pastCandleAvgChange
+
+    if(!changeIsGood) continue;
+
+    if (bouncedFromResistance)  {
+        var sellPressure = candleData.top_wick_v + candleData.body_v;
+        if(pastCandleAvgChange > 10){
+            candle.side = "SHORT"
+        }else{
+            candle.side = "LONG"
+        }
+    } else if (bouncedFromSupport) {
+        var buyPressure = candleData.bottom_wick_v + candleData.body_v;
+        if(pastCandleAvgChange > 10){
+            candle.side = "LONG"
+        }else{
+            candle.side = "SHORT"
+        }
+    }
+
+    //======================================================================
+    if(candle.side != "xx"){
+        candle.status = 'OPEN'   
+        openPosition = candle;
+
+        _side = candle.side == "LONG" ? "BUY" : "SELL";
+
+        if(candle.tpPrice == 0 && candle.slPrice == 0){
+            var tpSl = await OrderMakerUtility.calculateTpSl(margin, symbol,_side,candle.close.toString(),targetTpRoi,targetSlRoi);
+            candle.tpPrice = tpSl.tp_price
+            candle.slPrice = tpSl.sl_price
+            candle.margin = margin
+            candle.leverage = _maxLeverage
+            candle.entryFee = PnlUtility.calculateTakerFee(margin,_maxLeverage)
+        }
+    }
+}

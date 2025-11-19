@@ -1,0 +1,1778 @@
+<template>
+  <CardComponent class="spiker mr-sm mb-sm pa-sm" :class="{ open: isOpen }">
+    <CardHeaderComponent>
+        <div class="text-center">
+            <h3 class="title">{{ symbol.toUpperCase() }} 
+                <button @click="copyToClipboard(symbol)" class="icon-btn color-gray-1 copy-btn">
+                    <i class="fa fa-copy"></i>
+                </button>
+            </h3>
+            <span>{{ formatNumber(price) }}</span>
+            <div class="divider mb-md"></div>
+        </div>
+    </CardHeaderComponent>
+    <CardBodyComponent>
+        <div class="text-center">
+            <span :class="resultClass">
+              <span v-if="result.includes('bounce')">{{ result }}</span>  
+              <span v-else>- - -</span>
+            </span>
+            
+            <div>vpoc: {{ volumePoc }}</div>
+            <div v-if="ema200 < ma100">
+              <div class="price" v-if="price > ma100 && price > ema200">- - -</div>
+              <div class="ma-display ma">
+                <span class="ma-label">MA 100: {{ formatNumber(ma100) }}</span>
+              </div>
+              <div class="price" v-if="price < ma100 && price > ema200">- - -</div>
+              <div class="ma-display ema">
+                  <span class="ma-label">EMA 200: {{ formatNumber(ema200) }}</span>
+              </div>
+              <div class="price" v-if="price < ma100 && price < ema200">- - -</div>
+            </div>
+            <div v-else>
+              <div class="price" v-if="price > ma100 && price > ema200">- - -</div>
+              <div class="ma-display ema">
+                  <span class="ma-label">EMA 200: {{ formatNumber(ema200) }}</span>
+              </div>
+              <div class="price" v-if="price > ma100 && price < ema200">- - -</div>
+              <div class="ma-display ma">
+                <span class="ma-label">MA 100: {{ formatNumber(ma100) }}</span>
+              </div>
+              <div class="price" v-if="price < ma100 && price < ema200">- - -</div>
+            </div>
+        </div>
+
+        <div class="time">
+            {{ formatTime(remainingSec) }}
+        </div>
+
+        <!-- <div>
+          side: {{ mockTradeSide }}
+        </div>
+        <div>
+          tp: {{ mockTpPrice }}
+        </div>
+        <div>
+          sl: {{ mockSlPrice }}
+        </div>
+        <div>
+          wins: {{ mockWins }} | loss: {{ mockLosses }}
+        </div> -->
+
+        <div class="text-center">
+          {{ last3PricePattern }}
+        </div>
+        <CandlePreviewComponent :candles="candlesWithLatest" :support="support" :resistance="resistance" :ma="maHistory" :poc="volumePoc"/>
+
+        <!-- Market Status -->
+        <div class="market-status" :class="predictionStatus">
+            <span v-if="!isDecisionTime" class="status-badge">&nbsp;</span>
+            <span v-else>{{ prediction.toUpperCase() }} ({{ predictionConfidence.toFixed(0) }})</span>
+        </div>
+
+        <div v-if="upTrendLine" class="text-center">
+          Uptrend: {{ formatNumber(upTrendLine.yIntercept) }} (Slope: {{ upTrendLine.slope.toFixed(6) }})
+        </div>
+        <div v-if="downTrendLine" class="text-center">
+          Downtrend: {{ formatNumber(downTrendLine.yIntercept) }} (Slope: {{ downTrendLine.slope.toFixed(6) }})
+        </div>
+    </CardBodyComponent>
+    <CardFooterComponent>
+        <div class="text-center pt-md">
+          <!-- v-if="isDecisionTime && prediction.toUpperCase() == 'BUY'" -->
+           <!-- v-else-if="isDecisionTime &&prediction.toUpperCase() == 'SELL'" -->
+            <ButtonComponent  color="primary" rounded class="mr-sm" @click="openOrder(symbol, 'BUY')" :disabled="isOpen || isOrderLoading">
+                <span v-if="isOrderLoading" class="spinner"></span>
+                <span v-else>BUY <span v-if="isDecisionTime">({{ sustainedSeconds }})</span></span>
+            </ButtonComponent>
+            <ButtonComponent  color="danger" rounded @click="openOrder(symbol, 'SELL')" :disabled="isOpen || isOrderLoading">
+                <span v-if="isOrderLoading" class="spinner"></span>
+                <span v-else>SELL <span v-if="isDecisionTime">({{ sustainedSeconds }})</span></span>
+            </ButtonComponent>
+            <ButtonComponent color="ghost" rounded>. . .</ButtonComponent>
+        </div>
+    </CardFooterComponent>
+  </CardComponent>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import CardComponent from '../shared/card/CardComponent.vue'
+import ButtonComponent from '../shared/form/ButtonComponent.vue'
+import CardHeaderComponent from '../shared/card/CardHeaderComponent.vue'
+import CardBodyComponent from '../shared/card/CardBodyComponent.vue'
+import CardFooterComponent from '../shared/card/CardFooterComponent.vue'
+
+import { useNotificationStore } from '@/stores/notificationStore'
+import CandlePreviewComponent from './CandlePreviewComponent.vue'
+import { isLeftHandSideExpression } from 'typescript'
+
+const notificationStore = useNotificationStore();
+
+interface TrendLine {
+  slope: number
+  yIntercept: number
+  points: [number, number][] // [index, price] pairs
+  type: 'uptrend' | 'downtrend'
+  strength: number // number of touches/confirmation
+}
+
+interface Candle {
+  openTime: number
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+  closeTime: number
+  closed: boolean
+}
+
+interface PriceLevel {
+  price: number
+  strength: number
+  touches: number
+  volume: number
+}
+
+interface OrderBookPressure {
+  buyVolume: number
+  sellVolume: number
+  buyPercentage: number
+  sellPercentage: number
+}
+
+interface CandleStory {
+  openPrice: number
+  highestPrice: number
+  lowestPrice: number
+  averageBuyPercentage: number
+  averageSellPercentage: number
+  volumeProfile: number[]
+  priceHistory: number[]
+  buyPressureHistory: number[]
+  sellPressureHistory: number[]
+  highestBuyPressure: number
+  highestSellPressure: number
+  totalSamples: number
+}
+
+interface ManipulationDetection {
+  volumePriceDisconnect: number
+  srBreakAndRecover: number
+  orderBookMomentumMismatch: number
+  wickRejection: number
+  overallManipulationScore: number
+  isManipulated: boolean
+}
+
+type Prediction = 'buy' | 'sell' | 'hold'
+type MarketStatus = 'buildup' | 'consolidation' | 'neutral'
+
+const props = defineProps<{
+  symbol: string
+  isOpen: boolean
+  positionSize: string
+}>()
+
+const upTrendLine = ref<TrendLine | null>(null)
+const downTrendLine = ref<TrendLine | null>(null)
+
+const INTERVAL = '1m'
+const MAX_CANDLES = 400
+
+const candles = ref<Candle[]>([])
+const latestCandle = ref<Candle | null>(null)
+const price = ref(0)
+const support = ref(0)
+const resistance = ref(0)
+const result = ref('loading...')
+const wsPrice = ref<WebSocket | null>(null)
+const wsCandle = ref<WebSocket | null>(null)
+const orderQueue = ref<any[]>([])
+const queueProcessor = ref<any>(null)
+const orderPlacedForCandleId = ref(false)
+const remainingSec = ref(0)
+const isDecisionTime = ref(false)
+const timeUpdateInterval = ref<any>(null)
+const isOrderLoading = ref(false)
+const orderBookPressure = ref<OrderBookPressure>({
+  buyVolume: 0,
+  sellVolume: 0,
+  buyPercentage: 50,
+  sellPercentage: 50
+})
+const wsOrderBook = ref<WebSocket | null>(null)
+const marketStatus = ref<MarketStatus>('neutral')
+const volatilityRange = ref(0)
+const isNotificationSent = ref(false)
+
+const sustainedSeconds = ref<number>(0)
+let lastPrediction: string | null = null
+let lastResult: string | null = null
+let intervalId: number | null = null
+let lastOrderBookState: { bids: any[]; asks: any[] } = { bids: [], asks: [] }
+let tradeTimestamps: number[] = []
+let candles15m = ref<Candle[]>([])
+
+const candleStory = ref<CandleStory>({
+  openPrice: 0,
+  highestPrice: 0,
+  lowestPrice: 0,
+  averageBuyPercentage: 50,
+  averageSellPercentage: 50,
+  volumeProfile: [],
+  priceHistory: [],
+  buyPressureHistory: [],
+  sellPressureHistory: [],
+  highestBuyPressure: 0,
+  highestSellPressure: 0,
+  totalSamples: 0
+})
+
+const botDetection = ref<ManipulationDetection>({
+  volumePriceDisconnect: 0,
+  srBreakAndRecover: 0,
+  orderBookMomentumMismatch: 0,
+  wickRejection: 0,
+  overallManipulationScore: 0,
+  isManipulated: false
+})
+
+const prediction = ref<Prediction>('hold')
+const predictionConfidence = ref(0)
+const ma100 = ref(0)
+const ema200 = ref(0)
+const volumePoc = ref(0);
+const priceVsMA = ref<'above' | 'below'>('above')
+const lastNotificationTime = ref<{ [key: string]: number }>({})
+const NOTIFICATION_COOLDOWN = 10000;
+
+const mockTpPrice = ref(0);
+const mockSlPrice = ref(0);
+const hasMockTrade = ref(false);
+const mockTradeSide = ref("");
+const mockWins = ref(0);
+const mockLosses = ref(0);
+
+const ma100VsEMA200 = computed(() => {
+  return ma100.value > ema200.value ? 'above' : 'below'
+})
+
+const resultClass = computed(() => {
+  if (result.value.includes('break')) return 'break'
+  if (result.value.includes('above')) return 'above'
+  if (result.value.includes('below')) return 'below'
+  return ''
+})
+
+const predictionStatus = computed(() => {
+    return isDecisionTime.value ? prediction.value :  ''
+})
+
+const candlesWithLatest = computed(() => {
+  if (!latestCandle.value) return candles.value.slice(-50)
+  return [...candles.value, { ...latestCandle.value }].slice(-50)
+})
+
+const maHistory = computed(() => {
+  return candles.value.map((_, idx) => {
+    const slice = candles.value.slice(Math.max(0, idx - 99), idx + 1)
+    return slice.reduce((sum, c) => sum + c.close, 0) / slice.length
+  })
+})
+
+const last3PricePattern = ref("Not enough data")
+
+function formatNumber(v: number | null): string {
+  return v ? v.toFixed(4) : '-'
+}
+
+function formatTime(seconds: number): string {
+  if (seconds <= 0) return '00:00'
+  const mins = Math.floor(seconds / 60)
+  const secs = Math.floor(seconds % 60)
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+}
+
+function getLastTheCandlesSide(): string {
+  const recentCandles = candles.value.slice(-3)
+  
+  if (recentCandles.length < 3) return "Not enough data"
+  
+  const sides = recentCandles.map(candle => {
+    const bodySize = Math.abs(candle.close - candle.open)
+    
+    // If body is basically 0 or very tiny, it's a doji
+    if (bodySize < candle.open * 0.0001) return "doji"
+    
+    // Otherwise check direction
+    if (candle.close > candle.open) return "bull"
+    if (candle.close < candle.open) return "bear"
+    
+    return "doji"
+  })
+  
+  return sides.join(" ")
+}
+
+async function getRecentKlines(symbol: string, interval: string, limit: number): Promise<Candle[]> {
+  const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol.toUpperCase()}&interval=${interval}&limit=${limit}`
+  const res = await fetch(url)
+  const data = await res.json()
+  if (!Array.isArray(data) || !data.length) return []
+  return data.map((k: any) => ({
+    openTime: k[0],
+    open: +k[1],
+    high: +k[2],
+    low: +k[3],
+    close: +k[4],
+    volume: +k[7],
+    closeTime: k[6],
+    closed: true
+  }))
+}
+
+function calculateMA(candlesList: Candle[], period: number): number {
+  const lastCandles = candlesList.slice(-period)
+  if (!lastCandles.length) return 0
+  const sum = lastCandles.reduce((a, c) => a + c.close, 0)
+  return sum / lastCandles.length
+}
+
+function calculateEMA(candlesList: Candle[], period: number): number {
+  if (candlesList.length < period) return 0
+  
+  const k = 2 / (period + 1)
+  
+  let ema = 0
+  for (let i = 0; i < period; i++) {
+    ema += candlesList[i].close
+  }
+  ema = ema / period
+  
+  for (let i = period; i < candlesList.length; i++) {
+    ema = (candlesList[i].close * k) + (ema * (1 - k))
+  }
+  
+  return ema
+}
+
+function calculateATR(candlesList: Candle[], period = 14): number {
+  if (candlesList.length < period + 1) return 0
+
+  const trs = []
+  for (let i = 1; i < candlesList.length; i++) {
+    const c = candlesList[i]
+    const prev = candlesList[i - 1]
+    const tr = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - prev.close),
+      Math.abs(c.low - prev.close)
+    )
+    trs.push(tr)
+  }
+
+  const atrSlice = trs.slice(-period)
+  const atr = atrSlice.reduce((a, b) => a + b, 0) / atrSlice.length
+  return atr
+}
+
+function clusterLevels(levels: PriceLevel[], threshold: number): PriceLevel[] {
+  if (!levels.length) return []
+  const sorted = [...levels].sort((a, b) => a.price - b.price)
+  const clusters: PriceLevel[][] = []
+  let currentCluster: PriceLevel[] = [sorted[0]]
+
+  for (let i = 1; i < sorted.length; i++) {
+    const diff = sorted[i].price - currentCluster[0].price
+    if (diff <= threshold) {
+      currentCluster.push(sorted[i])
+    } else {
+      clusters.push(currentCluster)
+      currentCluster = [sorted[i]]
+    }
+  }
+  clusters.push(currentCluster)
+
+  return clusters.map(cluster => {
+    const avgPrice = cluster.reduce((sum, l) => sum + l.price, 0) / cluster.length
+    const totalVolume = cluster.reduce((sum, l) => sum + l.volume, 0)
+    const touches = cluster.length
+    return { price: avgPrice, volume: totalVolume, touches, strength: 0 }
+  })
+}
+
+function calculateStrength(level: PriceLevel, avgVolume: number, candlesList: Candle[]): number {
+  const touchScore = Math.min(level.touches / 5, 1) * 0.2
+  const volumeScore = Math.min(level.volume / (avgVolume * 3), 1) * 0.4
+  
+  let rejectionScore = 0
+  const tolerance = Math.abs(level.price) * 0.001
+
+  for (let i = Math.max(0, candlesList.length - 5); i < candlesList.length; i++) {
+    const c = candlesList[i]
+    if (Math.abs(c.low - level.price) < tolerance || Math.abs(c.high - level.price) < tolerance) {
+      rejectionScore += 1
+    }
+  }
+  rejectionScore = Math.min(rejectionScore / 5, 1) * 0.4
+  return touchScore + volumeScore + rejectionScore
+}
+
+function computeSupportResistance(candlesList: Candle[]): { support: number; resistance: number } {
+  if (!candlesList.length) return { support: 0, resistance: 0 }
+
+  const WINDOW = 50
+  const recentCandles = candlesList.slice(-WINDOW)
+
+  const supports: PriceLevel[] = recentCandles.map(c => ({ price: c.low, strength: 0, touches: 1, volume: c.volume }))
+  const resistances: PriceLevel[] = recentCandles.map(c => ({ price: c.high, strength: 0, touches: 1, volume: c.volume }))
+
+  const priceRange = Math.max(...recentCandles.map(c => c.high)) - Math.min(...recentCandles.map(c => c.low))
+  const clusterThreshold = priceRange * 0.005
+
+  const clusteredSupports = clusterLevels(supports, clusterThreshold)
+  const clusteredResistances = clusterLevels(resistances, clusterThreshold)
+
+  const avgVolume = recentCandles.reduce((sum, c) => sum + c.volume, 0) / recentCandles.length
+  const atr = calculateATR(recentCandles)
+
+  const supportStrengths = clusteredSupports.map(level => {
+    const strength = calculateStrength(level, avgVolume, recentCandles)
+    const proximityScore = recentCandles.some(c => Math.abs(c.close - level.price) < atr * 0.5) ? 0.1 : 0
+    return { ...level, strength: strength + proximityScore }
+  }).filter(l => l.strength > 0.5)
+
+  const resistanceStrengths = clusteredResistances.map(level => {
+    const strength = calculateStrength(level, avgVolume, recentCandles)
+    const proximityScore = recentCandles.some(c => Math.abs(c.close - level.price) < atr * 0.5) ? 0.1 : 0
+    return { ...level, strength: strength + proximityScore }
+  }).filter(l => l.strength > 0.5)
+
+  const strongestSupport = supportStrengths.reduce((max, curr) => curr.strength > max.strength ? curr : max, { price: 0, strength: 0, touches: 0, volume: 0 })
+  const strongestResistance = resistanceStrengths.reduce((max, curr) => curr.strength > max.strength ? curr : max, { price: 0, strength: 0, touches: 0, volume: 0 })
+
+  return {
+    support: strongestSupport.price - atr * 0.2,
+    resistance: strongestResistance.price + atr * 0.2
+  }
+}
+
+function evaluateResult(supportVal: number, resistanceVal: number, c: Candle): string {
+  if (supportVal === 0 || resistanceVal === 0) return 'calculating...'
+  const o = c.open
+  const cl = c.close
+  const rangeMid = (supportVal + resistanceVal) / 2
+  const isBullish = cl > o
+  const isBearish = cl < o
+  const now = Date.now()
+  remainingSec.value = (c.closeTime - now) / 1000
+  isDecisionTime.value = remainingSec.value > 1 && remainingSec.value < 10;
+
+  if (o > supportVal && cl < supportVal) return 'break support'
+  if (o < resistanceVal && cl > resistanceVal) return 'break resistance'
+  if (o > resistanceVal && cl > resistanceVal) return 'above resistance'
+  if (o < supportVal && cl < supportVal) return 'below support'
+  if (o <= supportVal * 1.002 && cl > supportVal && isBullish) return 'bounce from support'
+  if (o >= resistanceVal * 0.998 && cl < resistanceVal && isBearish) return 'bounce from resistance'
+  if (cl > rangeMid) return 'within range (upper)'
+  if (cl < rangeMid) return 'within range (lower)'
+  return 'no signal'
+}
+
+async function openOrder(symbol: string, side: string) {
+  isOrderLoading.value = true
+  const url = import.meta.env.VITE_ORDER_MAKER_API + '/open-order'
+
+  try {
+    const tpSl = await calculateTpSl(symbol,side)
+    const smartSl = await getSmartSl(tpSl.sl_price, side)
+
+    console.log("openOrder " + symbol + ": ", tpSl, smartSl)
+
+    const payload = {
+      symbol,
+      side,
+      cost: props.positionSize,
+      tp_roi: '1.2',
+      sl_roi: '1',
+      tp: '0',
+      sl: smartSl.toString()
+    }
+
+    // mockTpPrice.value = parseFloat(tpSl.tp_price);
+    // mockSlPrice.value = smartSl;
+
+    // var tradeData = {
+    //   tp: mockTpPrice.value,
+    //   sl: mockSlPrice.value,
+    //   side: mockTradeSide.value,
+    //   wins: mockWins.value,
+    //   loss: mockLosses.value
+    // }
+
+    // localStorage.setItem("MOCK_" + symbol,JSON.stringify(tradeData))
+    // hasMockTrade.value = true;
+    // mockTradeSide.value = side;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+
+    const result = await res.json()
+    // console.log(`${side} order result:`, result)
+
+    notificationStore.showNotification('success', 'top-right', side, 'order has been created')
+  } catch (err) {
+    console.error('Order error:', err)
+    notificationStore.showNotification('danger', 'top-right', 'error', 'Failed to create order')
+  } finally {
+    isOrderLoading.value = false
+  }
+}
+
+async function getSmartSl(slPrice: number, side: string): Promise<number> {
+  // For bounce plays, SL should be just beyond the previous candle's open
+  // This keeps risk tight since we're entering on a bounce recovery
+  
+  // Always fetch fresh from Binance to get the officially closed candle
+  // (cached candles update in real-time from WebSocket and may not be closed yet)
+  let prevCandle = null
+  
+  try {
+    const recentKlines = await getRecentKlines(props.symbol, INTERVAL, 2)
+    if (recentKlines.length >= 2) {
+      prevCandle = recentKlines[recentKlines.length - 2] // Second to last is the officially closed one
+    } else if (recentKlines.length === 1) {
+      prevCandle = recentKlines[0]
+    }
+  } catch (err) {
+    console.error('Failed to fetch recent klines:', err)
+    // Fall back to cached value if fetch fails
+    if (candles.value.length > 0) {
+      prevCandle = candles.value[candles.value.length - 1]
+    }
+  }
+
+  console.log(props.symbol + " prevCandle",prevCandle);
+    if (prevCandle && prevCandle.openTime) {
+    const candleDate = new Date(prevCandle.openTime)
+    const timeStr = candleDate.toLocaleTimeString('en-US', { hour12: false })
+    console.log(`${props.symbol} prevCandle opened at: ${timeStr}`)
+  }
+
+  
+  if (!prevCandle) return slPrice
+
+  const BUFFER = 0.002
+  
+  if (side === 'BUY') {
+    var buySl = 0;
+    if(prevCandle.close > prevCandle.open){
+      buySl = prevCandle.open - (prevCandle.open * BUFFER);
+    }else{
+      buySl = prevCandle.close - (prevCandle.close * BUFFER);
+    }
+    console.log("buySl",buySl)
+    // Only use calculated SL if it's better (lower risk) than the provided one
+    if (buySl < slPrice) return slPrice
+    return buySl
+    
+  } else if (side === 'SELL') {
+    var sellSl = 0;
+
+    if(prevCandle.close > prevCandle.open){
+      sellSl = prevCandle.close + (prevCandle.close * BUFFER);
+    }else{
+      sellSl = prevCandle.open + (prevCandle.open * BUFFER);
+    }
+    console.log("sellSl",sellSl)
+    // Only use calculated SL if it's better (lower risk) than the provided one
+    if (sellSl > slPrice) return slPrice
+    return sellSl
+  }
+
+  return slPrice
+}
+
+function startQueueProcessor() {
+  queueProcessor.value = setInterval(() => {
+    if (orderQueue.value.length > 0 && !orderPlacedForCandleId.value) {
+      const order = orderQueue.value.shift()
+      console.log('Processing order:', order)
+      orderPlacedForCandleId.value = true
+    }
+  }, 500)
+}
+
+function stopQueueProcessor() {
+  if (queueProcessor.value) clearInterval(queueProcessor.value)
+}
+
+function startTimeUpdate() {
+  timeUpdateInterval.value = setInterval(() => {
+    if (latestCandle.value) {
+      const now = Date.now()
+      remainingSec.value = (latestCandle.value.closeTime - now) / 1000
+      if (remainingSec.value < 0) remainingSec.value = 0
+    }
+  }, 100)
+}
+
+function stopTimeUpdate() {
+  if (timeUpdateInterval.value) clearInterval(timeUpdateInterval.value)
+}
+
+function updateOrderBookPressure(buyVol: number, sellVol: number) {
+  const total = buyVol + sellVol
+  if (total === 0) {
+    orderBookPressure.value.buyPercentage = 50
+    orderBookPressure.value.sellPercentage = 50
+  } else {
+    orderBookPressure.value.buyVolume = buyVol
+    orderBookPressure.value.sellVolume = sellVol
+    orderBookPressure.value.buyPercentage = (buyVol / total) * 100
+    orderBookPressure.value.sellPercentage = (sellVol / total) * 100
+  }
+  recordCandleStory()
+  updateMarketStatus()
+}
+
+function recordCandleStory() {
+  if (!latestCandle.value) return
+  
+  const story = candleStory.value
+  story.priceHistory.push(latestCandle.value.close)
+  story.highestPrice = Math.max(story.highestPrice || latestCandle.value.close, latestCandle.value.high)
+  story.lowestPrice = Math.min(story.lowestPrice || latestCandle.value.close, latestCandle.value.low)
+  
+  story.buyPressureHistory.push(orderBookPressure.value.buyPercentage)
+  story.sellPressureHistory.push(orderBookPressure.value.sellPercentage)
+  story.highestBuyPressure = Math.max(story.highestBuyPressure, orderBookPressure.value.buyPercentage)
+  story.highestSellPressure = Math.max(story.highestSellPressure, orderBookPressure.value.sellPercentage)
+  
+  story.volumeProfile.push(latestCandle.value.volume)
+  
+  story.totalSamples = story.buyPressureHistory.length
+  story.averageBuyPercentage = story.buyPressureHistory.reduce((a, b) => a + b, 0) / story.totalSamples
+  story.averageSellPercentage = story.sellPressureHistory.reduce((a, b) => a + b, 0) / story.totalSamples
+  
+  generatePrediction()
+}
+
+function sendNotification(symbol: string, predictionType: string, confidence: number) {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const now = Date.now()
+    const lastTime = lastNotificationTime.value[symbol] || 0
+    
+    if (now - lastTime >= NOTIFICATION_COOLDOWN) {
+      lastNotificationTime.value[symbol] = now
+      new Notification(`${symbol} - ${predictionType.toUpperCase()} Signal`, {
+        body: `Confidence: ${confidence.toFixed(0)}%`,
+        icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="50" fill="%234CAF50"/></svg>'
+      })
+    }
+  }
+}
+
+function detectVolumePriceDisconnect(currentCandle: Candle, avgVolume: number): number {
+  if (currentCandle.volume < avgVolume * 1.5) return 0
+
+  const priceMove = Math.abs(currentCandle.close - currentCandle.open) / currentCandle.open
+  const volumeMultiplier = currentCandle.volume / avgVolume
+
+  if (volumeMultiplier > 3 && priceMove < 0.003) {
+    return Math.min(volumeMultiplier / 5, 1)
+  }
+
+  return 0
+}
+
+function detectSRBreakAndRecover(currentCandle: Candle, prevCandle: Candle, sup: number, res: number): number {
+  const currentBreaksRes = currentCandle.low > res && currentCandle.open <= res
+  const currentBreaksSup = currentCandle.high < sup && currentCandle.open >= sup
+
+  const prevReachedRes = prevCandle.high >= res * 0.99 && prevCandle.close <= res * 0.98
+  const prevReachedSup = prevCandle.low <= sup * 1.01 && prevCandle.close >= sup * 1.02
+
+  if ((currentBreaksRes && prevReachedRes) || (currentBreaksSup && prevReachedSup)) {
+    const wickSize = currentCandle.high - currentCandle.low
+    const bodySize = Math.abs(currentCandle.close - currentCandle.open)
+    const wickRatio = wickSize / bodySize
+
+    if (wickRatio > 2.5) return 0.9
+    return 0.6
+  }
+
+  return 0
+}
+
+function detectOrderBookMomentumMismatch(buyPressure: number, sellPressure: number, currentCandle: Candle, prevCandle: Candle): number {
+  const pressureDiff = Math.abs(buyPressure - sellPressure)
+  const isBullish = currentCandle.close > prevCandle.close
+  const isBearish = currentCandle.close < prevCandle.close
+
+  if (buyPressure > 65 && isBearish && pressureDiff > 20) {
+    return Math.min((buyPressure - 65) / 35, 1)
+  }
+
+  if (sellPressure > 65 && isBullish && pressureDiff > 20) {
+    return Math.min((sellPressure - 65) / 35, 1)
+  }
+
+  return 0
+}
+
+function detectWickRejection(currentCandle: Candle, sup: number, res: number): number {
+  const wickToBody = (currentCandle.high - currentCandle.low) / Math.abs(currentCandle.close - currentCandle.open)
+
+  const upperWickAtRes = currentCandle.high >= res * 0.995 && currentCandle.close < (currentCandle.high + currentCandle.low) / 2
+  const lowerWickAtSup = currentCandle.low <= sup * 1.005 && currentCandle.close > (currentCandle.high + currentCandle.low) / 2
+
+  if ((upperWickAtRes || lowerWickAtSup) && wickToBody > 2) {
+    return Math.min((wickToBody - 2) / 2, 1)
+  }
+
+  return 0
+}
+
+function detectExcessiveMove(): number {
+  if (candleStory.value.volumeProfile.length < 5) return 0
+
+  const recentVolumes = candleStory.value.volumeProfile.slice(-5)
+  const avgVolume = recentVolumes.reduce((a, b) => a + b, 0) / 5
+  const currentCandle = latestCandle.value
+  if (!currentCandle) return 0
+
+  const volumeMultiplier = currentCandle.volume / avgVolume
+
+  // Just flag if volume is way too high (3x+ average)
+  // This indicates potential pullback/reversal
+  if (volumeMultiplier > 3) {
+    return Math.min((volumeMultiplier - 2) / 3, 1)
+  }
+
+  return 0
+}
+
+function scanManipulation(currentCandle: Candle, avgVolume: number): void {
+  if (candles.value.length < 2) return
+
+  const prevCandle = candles.value[candles.value.length - 1]
+
+  const volumeDisconnect = detectVolumePriceDisconnect(currentCandle, avgVolume)
+  const srBreakRecover = detectSRBreakAndRecover(currentCandle, prevCandle, support.value, resistance.value)
+  const obMomentumMismatch = detectOrderBookMomentumMismatch(orderBookPressure.value.buyPercentage, orderBookPressure.value.sellPercentage, currentCandle, prevCandle)
+  const wickRej = detectWickRejection(currentCandle, support.value, resistance.value)
+  const excessiveMove = detectExcessiveMove()
+
+  botDetection.value.volumePriceDisconnect = volumeDisconnect
+  botDetection.value.srBreakAndRecover = srBreakRecover
+  botDetection.value.orderBookMomentumMismatch = obMomentumMismatch
+  botDetection.value.wickRejection = wickRej
+
+  botDetection.value.overallManipulationScore = (volumeDisconnect * 0.25 + srBreakRecover * 0.3 + obMomentumMismatch * 0.25 + wickRej * 0.2)
+  botDetection.value.isManipulated = botDetection.value.overallManipulationScore > 0.3
+}
+
+// SELL conditions - bounce from resistance in downtrend
+function generatePrediction() {
+  const story = candleStory.value
+  
+  if (story.totalSamples < 5 || !latestCandle.value) {
+    prediction.value = 'hold'
+    predictionConfidence.value = 0
+    return
+  }
+
+  priceVsMA.value = latestCandle.value.close > ma100.value ? 'above' : 'below'
+
+  const currentCandle = latestCandle.value
+  const prevCandle = candles.value[candles.value.length - 1]
+  
+  if (!prevCandle) {
+    prediction.value = 'hold'
+    predictionConfidence.value = 0
+    return
+  }
+
+  // HARD BLOCKS
+  const hasHighWickRejection = botDetection.value.wickRejection > 0.6
+  const hasHighVolDisconnect = botDetection.value.volumePriceDisconnect > 0.5
+  const hasHighSRRecover = botDetection.value.srBreakAndRecover > 0.6
+  const hasHighOBMismatch = botDetection.value.orderBookMomentumMismatch > 0.5
+  const hasExcessiveMove = detectExcessiveMove() > 0.6
+
+  if (hasHighWickRejection || hasHighVolDisconnect || hasHighSRRecover || hasHighOBMismatch || hasExcessiveMove) {
+    prediction.value = 'hold'
+    predictionConfidence.value = 0
+    return
+  }
+
+  // SOFT BLOCKS
+  const hasMediumWickRejection = botDetection.value.wickRejection > 0.4
+  const hasMediumVolDisconnect = botDetection.value.volumePriceDisconnect > 0.4
+  const hasMediumSRRecover = botDetection.value.srBreakAndRecover > 0.4
+  const hasMediumOBMismatch = botDetection.value.orderBookMomentumMismatch > 0.4
+
+  if (hasMediumWickRejection || hasMediumVolDisconnect || hasMediumSRRecover || hasMediumOBMismatch) {
+    prediction.value = 'hold'
+    predictionConfidence.value = 0
+    return
+  }
+
+  let bullSignals = 0
+  let bearSignals = 0
+
+  const avgVol = candleStory.value.volumeProfile.reduce((a, b) => a + b, 0) / candleStory.value.volumeProfile.length
+  const isStrongVolume = currentCandle.volume >= avgVol * 2.0
+  const bullishMomentum = currentCandle.close > currentCandle.open && (currentCandle.close - currentCandle.open) > (currentCandle.high - currentCandle.low) * 0.6
+  const bearishMomentum = currentCandle.close < currentCandle.open && (currentCandle.open - currentCandle.close) > (currentCandle.high - currentCandle.low) * 0.6
+
+  const ma100AboveEMA200 = ma100.value > ema200.value
+  const ma100BelowEMA200 = ma100.value < ema200.value
+
+  // ========== BUY SIGNALS ==========
+  
+  // BUY: Bounce from support + uptrend (MA above EMA) + price above both MAs
+  if (result.value === 'bounce from support' && isStrongVolume && bullishMomentum && ma100AboveEMA200) {
+    const priceAboveMA100 = currentCandle.close > ma100.value
+    const priceAboveEMA200 = currentCandle.close > ema200.value
+    
+    if (priceAboveMA100 && priceAboveEMA200) {
+      bullSignals += 3.5
+    }
+  }
+
+  // ========== SELL SIGNALS ==========
+  
+  // SELL: Bounce from resistance + downtrend (MA below EMA) + price below both MAs
+  if (result.value === 'bounce from resistance' && isStrongVolume && bearishMomentum && ma100BelowEMA200) {
+    const priceBelowMA100 = currentCandle.close < ma100.value
+    const priceBelowEMA200 = currentCandle.close < ema200.value
+    
+    if (priceBelowMA100 && priceBelowEMA200) {
+      bearSignals += 3.5
+    }
+  }
+
+  // ========== BREAKOUT CONTINUATION LOGIC ==========
+  
+  // BULLISH CONTINUATION: Only in uptrend
+  const prevBrokeResistance = prevCandle.close > resistance.value
+  const currentConfirmsAboveResistance = currentCandle.close > resistance.value && currentCandle.close > currentCandle.open
+  const currentAboveAllMAs = currentCandle.close > ma100.value && currentCandle.close > ema200.value
+
+  if (prevBrokeResistance && currentConfirmsAboveResistance && isStrongVolume && bullishMomentum && currentAboveAllMAs && ma100AboveEMA200) {
+    bullSignals += 4
+  }
+
+  // BEARISH CONTINUATION: Only in downtrend
+  const prevBrokeSupport = prevCandle.close < support.value
+  const currentConfirmsBelowSupport = currentCandle.close < support.value && currentCandle.close < currentCandle.open
+  const currentBelowAllMAs = currentCandle.close < ma100.value && currentCandle.close < ema200.value
+
+  if (prevBrokeSupport && currentConfirmsBelowSupport && isStrongVolume && bearishMomentum && currentBelowAllMAs && ma100BelowEMA200) {
+    bearSignals += 4
+  }
+
+  // ========== MA/EMA TREND FILTER ==========
+  
+  if (bullSignals > 0 && ma100AboveEMA200) {
+    bullSignals += 1.5
+  }
+  if (bearSignals > 0 && ma100AboveEMA200) {
+    bearSignals *= 0.3
+  }
+
+  if (bearSignals > 0 && ma100BelowEMA200) {
+    bearSignals += 1.5
+  }
+  if (bullSignals > 0 && ma100BelowEMA200) {
+    bullSignals *= 0.3
+  }
+
+  // ========== ORDER BOOK CONFIRMATION ==========
+  
+  if (bullSignals > 0 && orderBookPressure.value.buyPercentage > 60) {
+    bullSignals += 0.7
+  }
+
+  if (bearSignals > 0 && orderBookPressure.value.sellPercentage > 60) {
+    bearSignals += 0.7
+  }
+
+  // ========== MANIPULATION PENALTY ==========
+  
+  if (botDetection.value.overallManipulationScore > 0.3) {
+    bullSignals *= 0.4
+    bearSignals *= 0.4
+  }
+
+  // ========== FINAL DECISION ==========
+  
+  if (bullSignals >= 3.5) {
+    prediction.value = 'buy'
+    predictionConfidence.value = Math.min(70 + (bullSignals * 4), 92)
+  } else if (bearSignals >= 3.5) {
+    prediction.value = 'sell'
+    predictionConfidence.value = Math.min(70 + (bearSignals * 4), 92)
+  } else {
+    prediction.value = 'hold'
+    predictionConfidence.value = 0
+  }
+}
+
+function updateMarketStatus() {
+  if (candles.value.length < 3) {
+    marketStatus.value = 'neutral'
+    return
+  }
+
+  const recent = candles.value.slice(-5)
+  const avgVolume = recent.reduce((sum, c) => sum + c.volume, 0) / recent.length
+  const priceRange = Math.max(...recent.map(c => c.high)) - Math.min(...recent.map(c => c.low))
+  const rangeMid = (Math.max(...recent.map(c => c.high)) + Math.min(...recent.map(c => c.low))) / 2
+
+  const closes = recent.map(c => c.close)
+  const momentum = closes[closes.length - 1] - closes[0]
+  const momentumPercent = Math.abs(momentum / rangeMid) * 100
+
+  const highVolume = recent.some(c => c.volume >= avgVolume * 1.5)
+  const strongPressure = Math.abs(orderBookPressure.value.buyPercentage - orderBookPressure.value.sellPercentage) > 15
+
+  volatilityRange.value = priceRange
+
+  if (highVolume && strongPressure && momentumPercent > 0.3) {
+    marketStatus.value = 'buildup'
+  } else if (!highVolume && momentumPercent < 0.2) {
+    marketStatus.value = 'consolidation'
+  } else {
+    marketStatus.value = 'neutral'
+  }
+}
+
+function copyToClipboard(text: string): void {
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text)
+      .then(() => {
+        notificationStore.showNotification('success', 'top-right', 'copy', 'copied to clipboard!')
+      })
+      .catch(err => console.error('Clipboard write failed:', err))
+  } else {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    textarea.select()
+    try {
+      document.execCommand('copy')
+      notificationStore.showNotification('success', 'top-right', 'copy', 'copied to clipboard!')
+    } catch (err) {
+      console.error('Fallback copy failed:', err)
+    }
+    document.body.removeChild(textarea)
+  }
+}
+
+function getManipulationColor(): string {
+  const score = botDetection.value.overallManipulationScore
+  if (score > 0.7) return '#ef4444'
+  if (score > 0.5) return '#f97316'
+  if (score > 0.3) return '#eab308'
+  return '#22c55e'
+}
+
+function validateWith15mTimeframe(side: string): boolean {
+  if (candles15m.value.length < 5) return true
+
+  const current15m = candles15m.value[candles15m.value.length - 1]
+  if (!current15m) return false
+
+  const ma100_15m = calculateMA(candles15m.value, 100)
+  const ema200_15m = calculateEMA(candles15m.value, 200)
+
+  const { support: sup15m, resistance: res15m } = computeSupportResistance(candles15m.value)
+
+  const price15mAboveMA = current15m.close > ma100_15m
+  const price15mAboveEMA = current15m.close > ema200_15m
+  const ma15mAboveEMA = ma100_15m > ema200_15m
+
+  if (side === 'BUY') {
+    const isBullish15m = price15mAboveMA || ma15mAboveEMA
+    const notOverbought = current15m.close < res15m * 1.05
+    
+    return isBullish15m && notOverbought
+  }
+
+  if (side === 'SELL') {
+    const isBearish15m = !price15mAboveMA || !ma15mAboveEMA
+    const notOversold = current15m.close > sup15m * 0.95
+    
+    return isBearish15m && notOversold
+  }
+
+  return false
+}
+
+onMounted(async () => {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission()
+  }
+
+  const saved = localStorage.getItem("MOCK_" + props.symbol)
+  if (saved) {
+    const tradeData = JSON.parse(saved)
+    mockTpPrice.value = tradeData.tp
+    mockSlPrice.value = tradeData.sl
+    mockTradeSide.value = tradeData.side
+    mockWins.value = tradeData.wins
+    mockLosses.value = tradeData.loss
+  }
+
+  const allCandles = await getRecentKlines(props.symbol, INTERVAL, MAX_CANDLES)
+  candles.value = allCandles
+  ma100.value = calculateMA(candles.value, 100)
+  ema200.value = calculateEMA(candles.value, 200)
+
+  const { support: s, resistance: r } = computeSupportResistance(candles.value)
+  support.value = s
+  resistance.value = r
+
+  const allCandles15m = await getRecentKlines(props.symbol, '15m', 50)
+  candles15m.value = allCandles15m
+
+  if (candles.value.length) {
+    const last = candles.value[candles.value.length - 1]
+    latestCandle.value = { ...last, closed: false }
+  }
+
+  updateTrendLines()
+
+  wsPrice.value = new WebSocket(`wss://fstream.binance.com/ws/${props.symbol.toLowerCase()}@trade`)
+  wsPrice.value.onmessage = e => {
+    const msg = JSON.parse(e.data)
+    price.value = parseFloat(msg.p)
+    tradeTimestamps.push(Date.now())
+    if (tradeTimestamps.length > 100) tradeTimestamps = tradeTimestamps.slice(-100)
+    
+    if (latestCandle.value) {
+      latestCandle.value.close = price.value
+      latestCandle.value.high = Math.max(latestCandle.value.high, price.value)
+      latestCandle.value.low = Math.min(latestCandle.value.low, price.value)
+    }
+
+    if (support.value && resistance.value && latestCandle.value) {
+      result.value = evaluateResult(support.value, resistance.value, latestCandle.value)
+    }
+
+    if(hasMockTrade.value){
+      if(mockTradeSide.value == "BUY"){
+        if(price.value >= mockTpPrice.value){
+          mockWins.value++;
+          clearMock();
+        }else if(price.value <= mockSlPrice.value){
+          mockLosses.value++;
+          clearMock();
+        }
+      }else if(mockTradeSide.value == "SELL"){
+        if(price.value >= mockSlPrice.value){
+          mockLosses.value++;
+          clearMock();
+        }else if(price.value <= mockTpPrice.value){
+          mockWins.value++;
+          clearMock();
+        }
+      }
+    }
+  }
+
+  wsCandle.value = new WebSocket(`wss://fstream.binance.com/ws/${props.symbol.toLowerCase()}@kline_${INTERVAL}`)
+  wsCandle.value.onmessage = e => {
+    const msg = JSON.parse(e.data)
+    const k = msg.k
+
+    if (!latestCandle.value || latestCandle.value.openTime !== k.t) {
+      latestCandle.value = {
+        openTime: k.t,
+        open: +k.o,
+        high: +k.h,
+        low: +k.l,
+        close: +k.c,
+        volume: +k.v,
+        closeTime: k.T,
+        closed: k.x
+      }
+    } else {
+      latestCandle.value.high = +k.h
+      latestCandle.value.low = +k.l
+      latestCandle.value.close = +k.c
+      latestCandle.value.volume = +k.v
+      latestCandle.value.closed = k.x
+    }
+
+    const recentCandles = candles.value.slice(-2)  // Last 2 closed candles
+    const displayCandles = [...recentCandles, latestCandle.value]  // Add current forming candle
+
+    if (displayCandles.length === 3) {
+      const sides = displayCandles.map(candle => {
+        const bodySize = Math.abs(candle.close - candle.open)
+        if (bodySize < candle.open * 0.0001) return "doji"
+        if (candle.close > candle.open) return "bull"
+        if (candle.close < candle.open) return "bear"
+        return "doji"
+      })
+      last3PricePattern.value = sides.join(" ")
+    }
+
+    ma100.value = calculateMA(candles.value, 100)
+    ema200.value = calculateEMA(candles.value, 200)
+    volumePoc.value = calculateVolumeProfilePointOfControl(40)
+
+    if (k.x) {
+      candles.value.push(latestCandle.value)
+      if (candles.value.length > MAX_CANDLES) candles.value = candles.value.slice(-MAX_CANDLES)
+
+      orderPlacedForCandleId.value = false
+
+      const { support: s, resistance: r } = computeSupportResistance(candles.value)
+      support.value = s
+      resistance.value = r
+      result.value = evaluateResult(support.value, resistance.value, latestCandle.value)
+
+      const avgVol = candleStory.value.volumeProfile.reduce((a, b) => a + b, 0) / candleStory.value.volumeProfile.length || 0
+      scanManipulation(latestCandle.value, avgVol)
+
+      candleStory.value.highestPrice = Math.max(candleStory.value.highestPrice, latestCandle.value.high)
+      candleStory.value.lowestPrice = Math.min(candleStory.value.lowestPrice || latestCandle.value.low, latestCandle.value.low)
+      candleStory.value.priceHistory.push(latestCandle.value.close)
+      candleStory.value.volumeProfile.push(latestCandle.value.volume)
+      candleStory.value.totalSamples = candleStory.value.priceHistory.length
+      candleStory.value.buyPressureHistory.push(orderBookPressure.value.buyPercentage)
+      candleStory.value.sellPressureHistory.push(orderBookPressure.value.sellPercentage)
+
+      updateTrendLines()
+
+      prediction.value = 'hold'
+      predictionConfidence.value = 0
+      isNotificationSent.value = false
+      sustainedSeconds.value = 0
+    }
+  }
+
+  wsOrderBook.value = new WebSocket(`wss://fstream.binance.com/ws/${props.symbol.toLowerCase()}@depth5`)
+  wsOrderBook.value.onmessage = e => {
+    const msg = JSON.parse(e.data)
+    const bids = msg.b || []
+    const asks = msg.a || []
+
+    const buyVolume = bids.reduce((sum: number, bid: any[]) => sum + parseFloat(bid[1]), 0)
+    const sellVolume = asks.reduce((sum: number, ask: any[]) => sum + parseFloat(ask[1]), 0)
+
+    updateOrderBookPressure(buyVolume, sellVolume)
+  }
+
+  startQueueProcessor()
+  startTimeUpdate()
+  timePrediction()
+})
+
+function clearMock(){
+  mockTpPrice.value = 0;
+  mockSlPrice.value = 0;
+  hasMockTrade.value = false;
+}
+
+onBeforeUnmount(() => {
+  wsPrice.value?.close()
+  wsCandle.value?.close()
+  wsOrderBook.value?.close()
+  stopQueueProcessor()
+  stopTimeUpdate()
+  if (intervalId) clearInterval(intervalId)
+})
+
+async function calculateTpSl(symbol: string,side:string) {
+  const response = await fetch(import.meta.env.VITE_ORDER_MAKER_API + `/calculate-tp-sl`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      symbol: symbol,
+      side: side,
+      cost: '1',
+      tp_roi: '1.1',
+      sl_roi: '1',
+      tp: '0',
+      sl: '0',
+    })
+  })
+
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return await response.json()
+}
+
+function hasValidBounceConfirmation(side:string) {
+  // Just check: not heavily manipulated + order book slightly favors the side
+  const hasMomentumSupport = side === 'BUY' 
+    ? orderBookPressure.value.buyPercentage > 50
+    : orderBookPressure.value.sellPercentage > 50
+  
+  const isNotManipulated = botDetection.value.overallManipulationScore < 0.5
+
+  return hasMomentumSupport && isNotManipulated
+}
+
+function calculateVolumeProfilePointOfControl(length: number): number {
+  if (!candles.value || candles.value.length === 0) return 0
+  
+  // Get the last `length` candles
+  const recentCandles = candles.value.slice(-length)
+  if (recentCandles.length === 0) return 0
+
+  // Define price buckets (bins) based on the price range
+  const prices = recentCandles.flatMap(c => [c.high, c.low, c.open, c.close])
+  const minPrice = Math.min(...prices)
+  const maxPrice = Math.max(...prices)
+  const priceRange = maxPrice - minPrice
+
+  // Create buckets with appropriate granularity
+  const bucketCount = 50 // Adjust for finer/coarser granularity
+  const bucketSize = priceRange / bucketCount
+
+  // Initialize volume profile
+  const volumeProfile: { [key: number]: number } = {}
+
+  // Distribute volume across price levels
+  recentCandles.forEach(candle => {
+    const { open, close, high, low, volume } = candle
+    
+    // Distribute volume proportionally across the price range the candle traded
+    const candleRange = high - low
+    const candleMid = (high + low) / 2
+
+    // Volume weight distribution - more volume at mid, less at extremes
+    const numLevels = Math.ceil(candleRange / bucketSize) || 1
+    const volumePerLevel = volume / numLevels
+
+    for (let i = 0; i < numLevels; i++) {
+      const levelPrice = low + (i * bucketSize) + bucketSize / 2
+      const key = Math.round(levelPrice * 100000) / 100000 // Round to avoid floating point issues
+      volumeProfile[key] = (volumeProfile[key] || 0) + volumePerLevel
+    }
+  })
+
+  // Find the price level with the highest volume (Point of Control)
+  let pocPrice = minPrice
+  let maxVolume = 0
+
+  Object.entries(volumeProfile).forEach(([price, vol]) => {
+    if (vol > maxVolume) {
+      maxVolume = vol
+      pocPrice = parseFloat(price)
+    }
+  })
+
+  return pocPrice
+}
+
+function timePrediction(): void {
+  if (intervalId) clearInterval(intervalId)
+
+  intervalId = window.setInterval(() => {
+    if (remainingSec.value < 15 && !props.isOpen && !hasMockTrade.value) {
+      const currentResult = result.value
+
+      if (currentResult?.includes("bounce")) {
+        if (currentResult === lastResult && lastResult !== null) {
+          sustainedSeconds.value++
+        } else {
+          sustainedSeconds.value = 0
+          lastResult = result.value
+        }
+
+        const calculateMomentum = () => {
+          if (candles.value.length < 30) return 0
+          const recent = candles.value.slice(-30)
+          let up = 0
+          let down = 0
+          for (let i = 1; i < recent.length; i++) {
+            if (recent[i].close > recent[i - 1].close) up++
+            else if (recent[i].close < recent[i - 1].close) down++
+          }
+          return ((up - down) / 29) * 100
+        }
+
+        if (sustainedSeconds.value >= 1 && !isNotificationSent.value) {
+          const momentum = calculateMomentum()
+          const trendBreakout = checkTrendLineBreakout()
+
+          const isBuySetup =
+            ma100.value > ema200.value &&
+            price.value > ma100.value &&
+            price.value > ema200.value &&
+            currentResult === "bounce from support" &&
+            momentum > 0 &&
+            !trendBreakout.upBroken
+
+          const isSellSetup =
+            ma100.value < ema200.value &&
+            price.value < ma100.value &&
+            price.value < ema200.value &&
+            currentResult === "bounce from resistance" &&
+            momentum < 0 &&
+            !trendBreakout.downBroken
+
+          if (isBuySetup) {
+            let buyScore = 0
+            if (hasValidBounceConfirmation("BUY")) buyScore += 2
+            if (validateWith15mTimeframe("BUY")) buyScore += 1.5
+
+            const isLastBull = latestCandle.value!.close > latestCandle.value!.open
+            const isPrevBull =
+              candles.value.length > 0 &&
+              candles.value[candles.value.length - 1].close >
+                candles.value[candles.value.length - 1].open
+            if (isLastBull && isPrevBull) buyScore += 1
+
+            const isInGoodZone =
+              price.value > support.value && price.value < volumePoc.value
+            if (isInGoodZone) buyScore += 1
+
+            const avgVol =
+              candleStory.value.volumeProfile
+                .slice(-5)
+                .reduce((a, b) => a + b, 0) / 5
+            if (latestCandle.value!.volume >= avgVol * 1.5) buyScore += 0.5
+
+            if (momentum > 20) buyScore += 0.5
+
+            // Trend line strength bonus
+            if (upTrendLine.value && upTrendLine.value.slope > 0) {
+              buyScore += 0.3
+            }
+
+            if (buyScore >= 4) {
+              isNotificationSent.value = true
+              sendNotification(props.symbol.toUpperCase(), "BUY", buyScore * 20)
+              openOrder(props.symbol.toUpperCase(), "BUY")
+            }
+          } else if (isSellSetup) {
+            let sellScore = 0
+            if (hasValidBounceConfirmation("SELL")) sellScore += 2
+            if (validateWith15mTimeframe("SELL")) sellScore += 1.5
+
+            const isLastBear = latestCandle.value!.close < latestCandle.value!.open
+            const isPrevBear =
+              candles.value.length > 0 &&
+              candles.value[candles.value.length - 1].close <
+                candles.value[candles.value.length - 1].open
+            if (isLastBear && isPrevBear) sellScore += 1
+
+            const isInGoodZone =
+              price.value < resistance.value && price.value > volumePoc.value
+            if (isInGoodZone) sellScore += 1
+
+            const avgVol =
+              candleStory.value.volumeProfile
+                .slice(-5)
+                .reduce((a, b) => a + b, 0) / 5
+            if (latestCandle.value!.volume >= avgVol * 1.5) sellScore += 0.5
+
+            if (momentum < -20) sellScore += 0.5
+
+            // Trend line strength bonus
+            if (downTrendLine.value && downTrendLine.value.slope < 0) {
+              sellScore += 0.3
+            }
+
+            if (sellScore >= 4) {
+              isNotificationSent.value = true
+              sendNotification(props.symbol.toUpperCase(), "SELL", sellScore * 20)
+              openOrder(props.symbol.toUpperCase(), "SELL")
+            }
+          }
+        }
+      }
+    } else {
+      sustainedSeconds.value = 0
+    }
+  }, 1000)
+}
+
+
+function findSwingLows(candlesList: Candle[], lookback: number = 50): [number, number][] {
+  const recent = candlesList.slice(-lookback)
+  const swingLows: [number, number][] = []
+  
+  for (let i = 1; i < recent.length - 1; i++) {
+    const prevLow = recent[i - 1].low
+    const currLow = recent[i].low
+    const nextLow = recent[i + 1].low
+    
+    // Swing low: current is lower than both neighbors
+    if (currLow < prevLow && currLow < nextLow) {
+      // Return index from end of candlesList and price
+      swingLows.push([candlesList.length - lookback + i, currLow])
+    }
+  }
+  
+  return swingLows
+}
+
+function findSwingHighs(candlesList: Candle[], lookback: number = 50): [number, number][] {
+  const recent = candlesList.slice(-lookback)
+  const swingHighs: [number, number][] = []
+  
+  for (let i = 1; i < recent.length - 1; i++) {
+    const prevHigh = recent[i - 1].high
+    const currHigh = recent[i].high
+    const nextHigh = recent[i + 1].high
+    
+    // Swing high: current is higher than both neighbors
+    if (currHigh > prevHigh && currHigh > nextHigh) {
+      swingHighs.push([candlesList.length - lookback + i, currHigh])
+    }
+  }
+  
+  return swingHighs
+}
+
+function fitTrendLine(points: [number, number][]): TrendLine | null {
+  if (points.length < 2) return null
+  
+  // Use linear regression to fit line through points
+  const n = points.length
+  let sumX = 0
+  let sumY = 0
+  let sumXY = 0
+  let sumX2 = 0
+  
+  for (const [x, y] of points) {
+    sumX += x
+    sumY += y
+    sumXY += x * y
+    sumX2 += x * x
+  }
+  
+  const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX)
+  const yIntercept = (sumY - slope * sumX) / n
+  
+  return {
+    slope,
+    yIntercept,
+    points,
+    type: 'uptrend', // will be overridden
+    strength: points.length
+  }
+}
+
+function calculateUpTrendLine(candlesList: Candle[]): TrendLine | null {
+  const swingLows = findSwingLows(candlesList)
+  
+  if (swingLows.length < 2) return null
+  
+  const trendLine = fitTrendLine(swingLows)
+  if (!trendLine) return null
+  
+  trendLine.type = 'uptrend'
+  return trendLine
+}
+
+function calculateDownTrendLine(candlesList: Candle[]): TrendLine | null {
+  const swingHighs = findSwingHighs(candlesList)
+  
+  if (swingHighs.length < 2) return null
+  
+  const trendLine = fitTrendLine(swingHighs)
+  if (!trendLine) return null
+  
+  trendLine.type = 'downtrend'
+  return trendLine
+}
+
+function getPriceAtIndex(trendLine: TrendLine | null, index: number): number {
+  if (!trendLine) return 0
+  return trendLine.slope * index + trendLine.yIntercept
+}
+
+function updateTrendLines() {
+  if (candles.value.length < 10) {
+    upTrendLine.value = null
+    downTrendLine.value = null
+    return
+  }
+  
+  upTrendLine.value = calculateUpTrendLine(candles.value)
+  downTrendLine.value = calculateDownTrendLine(candles.value)
+}
+
+// Call this whenever candles update (in your WebSocket handler)
+// Add to the wsCandle.onmessage where candles are updated:
+// updateTrendLines() after pushing new candle
+
+// Optional: Use trend lines in your trading logic
+function checkTrendLineBreakout(): { upBroken: boolean; downBroken: boolean } {
+  if (!latestCandle.value) return { upBroken: false, downBroken: false }
+  
+  const currentIndex = candles.value.length
+  
+  const upBroken = upTrendLine.value 
+    ? latestCandle.value.low < getPriceAtIndex(upTrendLine.value, currentIndex)
+    : false
+    
+  const downBroken = downTrendLine.value
+    ? latestCandle.value.high > getPriceAtIndex(downTrendLine.value, currentIndex)
+    : false
+  
+  return { upBroken, downBroken }
+}
+</script>
+
+<style scoped>
+.price{
+  background-color: rgb(255, 215, 142);
+}
+.ma{
+  background-color: rgb(255, 255, 158);
+}
+
+.ema{
+  background-color: rgb(180, 180, 255);
+}
+.spiker {
+  width: 295px;
+}
+
+.spiker.open {
+  background-color: rgb(255, 237, 202);
+}
+
+.time {
+  text-align: center;
+  font-size: 14px;
+  font-weight: bold;
+  margin-bottom: 8px;
+  color: #666;
+}
+
+.icon-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+.break { color: #e74c3c; font-weight: bold; }
+.above { color: #00b36b; font-weight: bold; }
+.below { color: #e67e22; font-weight: bold; }
+
+.market-status {
+  margin-top: 10px;
+  padding: 0;
+  text-align: center;
+  border-radius: 4px;
+  background-color: #f0f0f0;
+}
+
+.market-status.buy {
+  background-color: #34db4f;
+}
+
+.market-status.sell {
+  background-color: #f17b5e;
+}
+
+.market-status.neutral {
+  background-color: #e5e7eb;
+}
+
+.status-badge {
+  font-size: 12px;
+  font-weight: bold;
+  padding: 4px 8px;
+}
+
+.market-status.neutral .status-badge {
+  color: #6b7280;
+}
+
+.ma-display {
+  margin-top: 6px;
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  align-items: center;
+  font-size: 12px;
+}
+
+.ma-label {
+  font-weight: bold;
+  color: #333;
+}
+
+.ma-status {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-weight: bold;
+  font-size: 11px;
+}
+
+.ma-status.above {
+  background-color: #dcfce7;
+  color: #15803d;
+  border: 1px solid #22c55e;
+}
+
+.ma-status.below {
+  background-color: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #ef4444;
+}
+
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  border-top-color: #fff;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Manipulation Detection Styles */
+.manipulation-container {
+  background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 10px 0;
+  border: 1px solid #ddd;
+}
+
+.manipulation-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: bold;
+  color: #333;
+}
+
+.manipulation-header i {
+  color: #666;
+  font-size: 14px;
+}
+
+.manipulation-label {
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.manipulation-score-bar {
+  height: 20px;
+  background-color: #e5e7eb;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 8px;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.manipulation-score-fill {
+  height: 100%;
+  transition: width 0.3s ease;
+  border-radius: 4px;
+}
+
+.manipulation-score-text {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  margin-bottom: 10px;
+}
+
+.score-value {
+  font-weight: bold;
+  color: #333;
+  font-size: 12px;
+}
+
+.score-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background-color: #dcfce7;
+  color: #15803d;
+  font-weight: bold;
+  font-size: 10px;
+}
+
+.score-label i {
+  font-size: 11px;
+}
+
+.score-label.is-manipulated {
+  background-color: #fee2e2;
+  color: #b91c1c;
+}
+
+.manipulation-details {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: bold;
+  color: #555;
+  text-transform: uppercase;
+}
+
+.detail-label i {
+  font-size: 11px;
+  color: #666;
+}
+
+.detail-bar {
+  height: 8px;
+  background-color: #e5e7eb;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.detail-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+.detail-value {
+  font-size: 9px;
+  color: #666;
+  font-weight: 600;
+}
+</style>

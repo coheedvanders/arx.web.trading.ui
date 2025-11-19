@@ -1,0 +1,47 @@
+if(isZoneTriggered){
+    const pastVolumeAnalysis = candleAnalyzer.analyzePastVolumes(candles, i, 6);
+    const pastVolumeGood = pastVolumeAnalysis.pastAvgVolume >= 3500000;
+    const volumeTrendGood = pastVolumeAnalysis.volumeTrend === "increasing";
+    const noSuddenSpike = pastVolumeAnalysis.spikeFlag === false;
+    const volatilityNotTooHigh = zoneAnalysis.volatilityScore < 0.85;
+    const momentumGood = zoneAnalysis.momentum > 50
+
+    const directionAligned = 
+        (bouncedFromSupport && pastVolumeAnalysis.dominantDirection === "bull") ||
+        (bouncedFromResistance && pastVolumeAnalysis.dominantDirection === "bear");
+
+    const allFiltersPass = pastVolumeGood 
+    && noSuddenSpike 
+    && volumeTrendGood 
+    && momentumGood 
+    && volatilityNotTooHigh// && directionAligned;
+
+    if (!allFiltersPass) {
+        return;
+    }
+
+    if (bouncedFromResistance)  {
+        candle.side = "SHORT"
+
+    } else if (bouncedFromSupport) {
+        candle.side = "LONG"
+    }
+
+
+    //======================================================================
+    var isNewPosition = candle.side != ""
+    if(isNewPosition){
+        candle.status = 'OPEN'   
+        openPosition = candle;
+
+        if(candle.tpPrice == 0 && candle.slPrice == 0){
+            var tpSl = await OrderMakerUtility.calculateTpSl(margin, symbol,_side,candle.close.toString(),targetTpRoi,targetSlRoi);
+            candle.tpPrice = tpSl.tp_price
+            candle.slPrice = tpSl.sl_price
+            candle.margin = margin
+            candle.leverage = _maxLeverage
+        }
+        
+        candle.entryFee = PnlUtility.calculateTakerFee(margin,_maxLeverage)
+    }
+}

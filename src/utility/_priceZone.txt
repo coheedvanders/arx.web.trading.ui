@@ -1,0 +1,41 @@
+var priceZoneLookback = 50
+                if(i > priceZoneLookback){
+                    
+                    var pointOfInterestPriceZoneCandles = movingCandles.slice(-priceZoneLookback);
+                    var holdPriceZoneGeneration = false;
+
+                    if(activePriceZone){
+                        var candlesOutsideZoneCount = pointOfInterestPriceZoneCandles.filter(c => c.close < activePriceZone!.lower || c.close > activePriceZone!.upper).length;
+
+                        if(candlesOutsideZoneCount > (priceZoneLookback / 2)){
+                            var _calculatedPriceZone = PriceZoneUtility.generatePrizeZone(pointOfInterestPriceZoneCandles,priceZoneLookback);
+
+                            if(candle.close < activePriceZone.lower && _calculatedPriceZone.upper < activePriceZone.lower){
+                                activePriceZone = _calculatedPriceZone
+                                candle.status = "ZONE_START_NEW"
+                            }else if(candle.close > activePriceZone.upper && _calculatedPriceZone.lower > activePriceZone.upper){
+                                activePriceZone = _calculatedPriceZone
+                                candle.status = "ZONE_START_NEW"
+                            }else{
+                                holdPriceZoneGeneration = true;
+                                
+                            }
+                        }
+                    }else{
+                        var _calculatedPriceZone = PriceZoneUtility.generatePrizeZone(pointOfInterestPriceZoneCandles,priceZoneLookback);
+                    
+                        var candlesWithinZoneCount = pointOfInterestPriceZoneCandles.filter(c => c.close > _calculatedPriceZone.lower && c.close < _calculatedPriceZone.upper).length;
+
+                        if(candlesWithinZoneCount > (priceZoneLookback / 3)){
+                            activePriceZone = _calculatedPriceZone
+                            candle.status = "ZONE_START"
+                        }
+                    }
+
+                    candle.priceZone = activePriceZone;
+
+                    if (activePriceZone) {
+                        var zoneInteraction = PriceZoneUtility.analyzeZoneInteraction(movingCandles, activePriceZone, priceZoneLookback);
+                        candle.priceZoneInteraction = zoneInteraction;
+                    }
+                }

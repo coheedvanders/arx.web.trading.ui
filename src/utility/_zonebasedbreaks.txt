@@ -1,0 +1,74 @@
+// var priceZones = movingCandles.filter(c => c.candleData?.isNewZone).map(c => c.priceZone);
+                    // if(priceZones.length < 4) continue;
+
+                    // var extraZone = priceZones[priceZones.length - 4];
+                    // var confirmationZone = priceZones[priceZones.length - 3];
+                    // var previousZone = priceZones[priceZones.length - 2];
+                    
+                    // var isShortEntryZone1 = activePriceZone!.upper < previousZone!.upper 
+                    // && previousZone!.upper > confirmationZone!.upper;
+
+                    // var isShortEntryZone2 = activePriceZone!.upper < previousZone!.upper
+                    // && previousZone!.upper < confirmationZone!.upper
+                    // && confirmationZone!.upper > extraZone!.upper;
+
+                    // var isLongEntryZone = activePriceZone!.upper > previousZone!.upper 
+                    // && previousZone!.upper < confirmationZone!.upper
+
+                    var isVolumeGood = pastVolumeAnalysis.pastAvgVolume >= 500000
+
+                    //if(!isVolumeGood) continue;
+
+                    //active pricezone is current
+
+                    //if(prevCandle.status == "ZONE_START"){
+                        if(candle.resistance && candle.priceZone){
+                            // if(candle.candleData.side == 'bull' 
+                            //     && candle.close > candle.priceZone.upper 
+                            //     && candle.open < candle.priceZone.upper
+                            // ){
+                            //     const zoneHeight = candle.priceZone.upper - candle.priceZone.mid;
+                            //     var isReverse1 = candle.high < candle.resistance.upper
+                            //     var pastZoneChangeAverage = movingCandles
+                            //     .filter(c => c.openTime < zoneOpenTime && c.candleData && c.candleData.isNewZone)
+                            //     .slice(-3)
+                            //     .reduce((sum, s) => sum + s.candleData!.zoneSizePercentage, 0) / 3
+
+                            //     candle.candleData.extraInfo = pastZoneChangeAverage.toFixed(2).toString();
+
+                            //     var isReverse2 = candle.candleData.zoneSizePercentage < pastZoneChangeAverage && candle.candleData.zoneSizePercentage < 10
+
+                            //     if((isReverse1 || isReverse2)){
+                            //         if(candle.candleData.zoneSizePercentage <= 3.5){
+                            //             var tpSl = await OrderMakerUtility.calculateTpSl(margin, symbol,"SELL",candle.close.toString(),targetSlRoi,targetTpRoi);
+                            //             candle.tpPrice = tpSl.tp_price
+                            //             candle.slPrice = tpSl.sl_price
+
+                            //             candle.side = "SHORT"
+                            //         }
+                            //     }else{
+                            //         if(candle.candleData.zoneSizePercentage > 5 && candle.candleData.zoneSizePercentage < 20){
+                            //             candle.side = "LONG"
+                            //             //candle.tpPrice = candle.priceZone.upper + (zoneHeight * 2.5);
+                            //             candle.slPrice = candle.priceZone.mid - (atr)
+
+                            //             const risk = candle.close - candle.slPrice
+                            //             candle.tpPrice = candle.close + (risk * 1.5)
+                            //         }
+                            //     }
+                            // }
+
+                            if(candle.candleData.side == 'bear' 
+                                && candle.open > candle.priceZone.lower 
+                                && candle.close < candle.priceZone.lower){
+                                const zoneHeight = candle.priceZone.mid - candle.priceZone.lower;
+                                //candle.side = "SHORT"
+
+                                //candle.tpPrice = candle.priceZone.lower - (zoneHeight * 2.5);
+                                // candle.slPrice = candle.priceZone.mid + (atr)
+
+                                // const risk = candle.slPrice - candle.close
+                                // candle.tpPrice = candle.close - (risk * 1.5)
+                            }
+                        }
+                    //}

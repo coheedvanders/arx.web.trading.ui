@@ -1,0 +1,53 @@
+var bouncedFromResistance =
+    candle.close < candle.open &&
+    candle.high < candle.resistance.upper &&
+    candle.high > candle.resistance.lower &&
+    candle.close < candle.resistance.lower;
+
+var bouncedFromSupport =
+    candle.close > candle.open &&
+    candle.low > candle.support.lower &&
+    candle.low < candle.support.upper &&
+    candle.close > candle.support.upper;  
+
+var isZoneTriggered = (bouncedFromSupport || bouncedFromResistance)
+
+if (!openPosition) {
+
+    if(isZoneTriggered){
+
+        const pastVolumeAnalysis = candleAnalyzer.analyzePastVolumes(candles, i, 6);
+
+        candle.pastVolumeAnalysis = pastVolumeAnalysis;
+
+        var isVolumeGood = pastVolumeAnalysis.pastAvgVolume >= 500000
+
+        if(!isVolumeGood) return;
+
+        if (bouncedFromSupport)  {
+            candle.side = "SHORT"
+        } else if (bouncedFromResistance) {
+            candle.side = "LONG"
+        }
+
+
+        //======================================================================
+        var isNewPosition = candle.side != ""
+        if(isNewPosition){
+            candle.status = 'OPEN'   
+            openPosition = candle;
+
+            _side = candle.side == "LONG" ? "BUY" : "SELL";
+
+            if(candle.tpPrice == 0 && candle.slPrice == 0){
+                var tpSl = await OrderMakerUtility.calculateTpSl(margin, symbol,_side,candle.close.toString(),targetTpRoi,targetSlRoi);
+                candle.tpPrice = tpSl.tp_price
+                candle.slPrice = tpSl.sl_price
+                candle.margin = margin
+                candle.leverage = _maxLeverage
+            }
+            
+            candle.entryFee = PnlUtility.calculateTakerFee(margin,_maxLeverage)
+        }
+    }
+}
